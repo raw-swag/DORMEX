@@ -65,7 +65,10 @@ interface PWAInstallContextType {
   isIOS: boolean;
   isMobile: boolean;
   showPrompt: boolean;
+  isModalOpen: boolean;
   openInstallPrompt: () => void;
+  openModal: () => void;
+  closeModal: () => void;
   closePrompt: () => void;
   dismissPrompt: () => void;
   acknowledgeIOSInstall: () => void;
@@ -96,6 +99,7 @@ export const PWAInstallProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   });
 
   const [showPrompt, setShowPrompt] = useState(false);
+  const [isModalOpen, setIsModalOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
   // Session-scoped dismissal: survives page refreshes and navigation in same tab via sessionStorage,
@@ -216,9 +220,21 @@ export const PWAInstallProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const openInstallPrompt = useCallback(() => {
     if (!isInstalled) {
-      setShowPrompt(true);
+      if (detectIsMobile()) {
+        setShowPrompt(true);
+      } else {
+        setIsModalOpen(true);
+      }
     }
   }, [isInstalled]);
+
+  const openModal = useCallback(() => {
+    setIsModalOpen(true);
+  }, []);
+
+  const closeModal = useCallback(() => {
+    setIsModalOpen(false);
+  }, []);
 
   const closePrompt = useCallback(() => {
     setShowPrompt(false);
@@ -278,7 +294,10 @@ export const PWAInstallProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     isIOS,
     isMobile,
     showPrompt,
+    isModalOpen,
     openInstallPrompt,
+    openModal,
+    closeModal,
     closePrompt,
     dismissPrompt,
     acknowledgeIOSInstall,
