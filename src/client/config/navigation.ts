@@ -7,7 +7,8 @@ import {
   AlertCircle, 
   UserPlus, 
   Utensils, 
-  User
+  User,
+  ShieldAlert
 } from 'lucide-react';
 import { Role } from '../context/AuthContext.js';
 
@@ -146,6 +147,56 @@ export function getNavigationForRole(role: Role): RoleNavConfig {
 
     case 'CHIEF_WARDEN':
     case 'SUPER_ADMIN':
+      return {
+        primaryTabs: [
+          {
+            id: 'executive_command',
+            label: 'Executive Command Centre',
+            shortLabel: 'Command',
+            icon: ShieldAlert,
+            isPrimary: true,
+          },
+          {
+            id: 'admin_overview',
+            label: 'Allocation Console',
+            shortLabel: 'Console',
+            icon: Building2,
+          },
+          {
+            id: 'admin_students',
+            label: 'All-Hostels Registry',
+            shortLabel: 'Registry',
+            icon: Users,
+          },
+          {
+            id: 'admin_complaints',
+            label: 'Central Complaint Desk',
+            shortLabel: 'Complaints',
+            icon: AlertCircle,
+          },
+        ],
+        moreTabs: [
+          {
+            id: 'admin_floor_editor',
+            label: 'Campus Floor Plans',
+            shortLabel: 'Floor Plans',
+            icon: Map,
+          },
+          {
+            id: 'office_admissions',
+            label: 'Admissions Verification',
+            shortLabel: 'Admissions',
+            icon: UserPlus,
+          },
+          {
+            id: 'office_mess_menu',
+            label: 'Hostels Mess Menu',
+            shortLabel: 'Mess Menu',
+            icon: Utensils,
+          },
+        ],
+      };
+
     case 'PROCTOR':
     default:
       return {

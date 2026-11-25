@@ -17,17 +17,22 @@ const StudentRegistryView = lazy(() => import('./components/StudentRegistryView.
 const ComplaintsView = lazy(() => import('./components/ComplaintsView.js').then((m) => ({ default: m.ComplaintsView })));
 const StudentAdmissionManagementView = lazy(() => import('./components/StudentAdmissionManagementView.js').then((m) => ({ default: m.StudentAdmissionManagementView })));
 const MessMenuView = lazy(() => import('./components/MessMenuView.js').then((m) => ({ default: m.MessMenuView })));
+const ExecutiveCommandCentre = lazy(() => import('./components/executive/ExecutiveCommandCentre.js').then((m) => ({ default: m.ExecutiveCommandCentre })));
 
 export const AppContent: React.FC = () => {
   const { session, isAuthenticated, isLoading, showStepUpModal, onStepUpSuccess, dismissStepUp } = useAuth();
   const [currentTab, setCurrentTab] = useState<string>(() => {
-    return session?.role === 'STUDENT' ? 'student_allocation' : 'admin_overview';
+    if (session?.role === 'STUDENT') return 'student_allocation';
+    if (session?.role === 'CHIEF_WARDEN' || session?.role === 'SUPER_ADMIN') return 'executive_command';
+    return 'admin_overview';
   });
 
   // Synchronize tab default when authenticated role changes, without conditional Hook execution
   useEffect(() => {
     if (session?.role) {
-      setCurrentTab(session.role === 'STUDENT' ? 'student_allocation' : 'admin_overview');
+      if (session.role === 'STUDENT') setCurrentTab('student_allocation');
+      else if (session.role === 'CHIEF_WARDEN' || session.role === 'SUPER_ADMIN') setCurrentTab('executive_command');
+      else setCurrentTab('admin_overview');
     }
   }, [session?.role, session?.userId]);
 
@@ -67,6 +72,7 @@ export const AppContent: React.FC = () => {
               </div>
             }
           >
+            {currentTab === 'executive_command' && <ExecutiveCommandCentre />}
             {currentTab === 'student_allocation' && <StudentAllocationView initialSubTab="allocation_map" />}
             {currentTab === 'student_profile' && <StudentAllocationView initialSubTab="workflow" />}
             {currentTab === 'student_complaints' && <ComplaintsView />}

@@ -1,0 +1,985 @@
+import React, { useState, useEffect } from 'react';
+import { 
+  ShieldCheck, 
+  Users, 
+  Key, 
+  Database, 
+  Settings, 
+  AlertTriangle, 
+  RefreshCw, 
+  CheckCircle2, 
+  Lock, 
+  Terminal, 
+  FileText, 
+  Activity, 
+  UserPlus, 
+  UserX,
+  Play,
+  Pause,
+  AlertOctagon
+} from 'lucide-react';
+import { useAuth } from '../../context/AuthContext.js';
+
+interface OverviewMetrics {
+  totalStudents: number;
+  eligibleStudents: number;
+  totalBuildings: number;
+  totalRooms: number;
+  totalSeats: number;
+  occupiedSeats: number;
+  occupancyRatePercent: number;
+  activeCycles: number;
+  openComplaints: number;
+  totalStaff: number;
+  activeDelegations: number;
+}
+
+interface StaffMember {
+  id: string;
+  college_id: string;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  role: string;
+  scope_type: string;
+  scope_id: string | null;
+  building_name?: string | null;
+  appointment_id?: string | null;
+  appointment_status?: string | null;
+  supervisor_warden_name?: string | null;
+}
+
+interface Delegation {
+  id: string;
+  delegator_user_id: string;
+  delegator_name?: string;
+  grantee_user_id: string;
+  grantee_name?: string;
+  permission_action: string;
+  resource_type: string;
+  scope_id?: string | null;
+  expires_at: string;
+  status: string;
+  delegation_notes?: string | null;
+  created_at: string;
+}
+
+interface TableSummary {
+  tableName: string;
+  rowCount: number;
+  columnCount: number;
+}
+
+interface Backup {
+  id: string;
+  backup_label: string;
+  file_name: string;
+  file_size_bytes: number;
+  sha256_checksum: string;
+  table_count: number;
+  is_verified: boolean;
+  created_at: string;
+}
+
+export const ExecutiveCommandCentre: React.FC = () => {
+  const { session } = useAuth();
+  const [activeTab, setActiveTab] = useState<'overview' | 'staff' | 'delegations' | 'database' | 'settings' | 'emergency'>('overview');
+  
+  // Data States
+  const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
+  const [staffList, setStaffList] = useState<StaffMember[]>([]);
+  const [delegations, setDelegations] = useState<Delegation[]>([]);
+  const [tables, setTables] = useState<TableSummary[]>([]);
+  const [backups, setBackups] = useState<Backup[]>([]);
+  const [settings, setSettings] = useState<Record<string, any>>({});
+  
+  // UI & Loading States
+  const [loading, setLoading] = useState(false);
+  const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Database Studio Console State
+  const [selectedTable, setSelectedTable] = useState<string | null>(null);
+  const [tableRows, setTableRows] = useState<any[]>([]);
+  const [rawSql, setRawSql] = useState('');
+  const [breakGlass, setBreakGlass] = useState(false);
+  const [queryResult, setQueryResult] = useState<{ rows: any[]; executionTimeMs: number; rowCount: number } | null>(null);
+
+  // New Delegation Form State
+  const [granteeId, setGranteeId] = useState('');
+  const [permAction, setPermAction] = useState('inventory.manage');
+  const [delegationScope, setDelegationScope] = useState('');
+  const [delegationHours, setDelegationHours] = useState('24');
+  const [delegationNotes, setDelegationNotes] = useState('');
+
+  // Emergency Pause Reason
+  const [emergencyReason, setEmergencyReason] = useState('');
+
+  const fetchOverview = async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/executive/overview', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setMetrics(data.metrics);
+      }
+    } catch {}
+    setLoading(false);
+  };
+
+  const fetchStaff = async () => {
+    try {
+      const res = await fetch('/api/executive/staff', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setStaffList(data.staff || []);
+      }
+    } catch {}
+  };
+
+  const fetchDelegations = async () => {
+    try {
+      const res = await fetch('/api/executive/delegations', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setDelegations(data.delegations || []);
+      }
+    } catch {}
+  };
+
+  const fetchDatabaseTables = async () => {
+    try {
+      const res = await fetch('/api/executive/database/tables', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setTables(data.tables || []);
+      }
+      const bkpRes = await fetch('/api/executive/database/backups', { credentials: 'include' });
+      if (bkpRes.ok) {
+        const bkpData = await bkpRes.json();
+        setBackups(bkpData.backups || []);
+      }
+    } catch {}
+  };
+
+  const fetchSettings = async () => {
+    try {
+      const res = await fetch('/api/executive/settings', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setSettings(data.settings || {});
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    fetchOverview();
+    fetchStaff();
+    fetchDelegations();
+    fetchDatabaseTables();
+    fetchSettings();
+  }, []);
+
+  const handleInspectTable = async (tableName: string) => {
+    setSelectedTable(tableName);
+    try {
+      const res = await fetch(`/api/executive/database/tables/${tableName}/rows?pageSize=20`, { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setTableRows(data.rows || []);
+      }
+    } catch {}
+  };
+
+  const handleExecuteSql = async () => {
+    if (!rawSql.trim()) return;
+    setActionMessage(null);
+    try {
+      const res = await fetch('/api/executive/database/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ sql: rawSql, breakGlassConfirmed: breakGlass }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setQueryResult({ rows: data.rows, executionTimeMs: data.executionTimeMs, rowCount: data.rowCount });
+        setActionMessage({ type: 'success', text: `Query executed successfully in ${data.executionTimeMs}ms.` });
+      } else {
+        setActionMessage({ type: 'error', text: data.error || 'Query execution failed.' });
+      }
+    } catch (e: any) {
+      setActionMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  const handleCreateBackup = async () => {
+    setActionMessage(null);
+    try {
+      const res = await fetch('/api/executive/database/backups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ label: `Chief Warden Snapshot ${new Date().toLocaleTimeString()}` }),
+      });
+      if (res.ok) {
+        setActionMessage({ type: 'success', text: 'Database snapshot and SHA-256 manifest created successfully.' });
+        fetchDatabaseTables();
+      }
+    } catch (e: any) {
+      setActionMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  const handleGrantDelegation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionMessage(null);
+    if (!granteeId) return;
+
+    const expiry = new Date(Date.now() + parseInt(delegationHours, 10) * 3600 * 1000).toISOString();
+
+    try {
+      const res = await fetch('/api/executive/delegations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          granteeUserId: granteeId,
+          permissionAction: permAction,
+          scopeId: delegationScope || null,
+          expiresAt: expiry,
+          delegationNotes,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setActionMessage({ type: 'success', text: 'Time-bound permission delegation successfully granted.' });
+        fetchDelegations();
+        setDelegationNotes('');
+      } else {
+        setActionMessage({ type: 'error', text: data.error || 'Failed to grant delegation.' });
+      }
+    } catch (e: any) {
+      setActionMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  const handleRevokeDelegation = async (delegationId: string) => {
+    try {
+      const res = await fetch(`/api/executive/delegations/${delegationId}/revoke`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ revocationReason: 'Administrative early revocation by Chief Warden' }),
+      });
+      if (res.ok) {
+        setActionMessage({ type: 'success', text: 'Delegation revoked immediately.' });
+        fetchDelegations();
+      }
+    } catch (e: any) {
+      setActionMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  const handleForceSessionBump = async (userId: string) => {
+    try {
+      const res = await fetch(`/api/executive/staff/${userId}/revoke-sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ reason: 'Executive security session bump' }),
+      });
+      if (res.ok) {
+        setActionMessage({ type: 'success', text: `Prior sessions for user ${userId} revoked.` });
+        fetchStaff();
+      }
+    } catch (e: any) {
+      setActionMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  const handleEmergencyPause = async () => {
+    if (!emergencyReason.trim()) {
+      alert('Please state a reason for calling an institutional emergency pause.');
+      return;
+    }
+    if (!confirm('CAUTION: Are you sure you want to pause ALL active allocation cycles campus-wide?')) {
+      return;
+    }
+    try {
+      const res = await fetch('/api/executive/emergency/pause-cycles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ reason: emergencyReason }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setActionMessage({ type: 'success', text: `Emergency kill switch activated. ${data.affectedCount} cycle(s) paused.` });
+        fetchOverview();
+      }
+    } catch (e: any) {
+      setActionMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  return (
+    <div className="space-y-6 pb-12">
+      {/* Header */}
+      <div className="bg-[#203653] text-white p-6 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2 text-xs font-semibold tracking-wider uppercase text-[#2C8279] bg-white/10 px-3 py-1 rounded-full w-fit">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            Executive Command Centre
+          </div>
+          <h1 className="text-2xl font-bold mt-2">Institutional Governance & Command</h1>
+          <p className="text-xs text-stone-300 mt-1">
+            Authoritative Chief Warden administrative console: staff management, dynamic permission delegation, and database studio.
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => {
+              fetchOverview();
+              fetchStaff();
+              fetchDelegations();
+              fetchDatabaseTables();
+            }}
+            className="flex items-center gap-2 px-3 py-2 text-xs font-semibold bg-white/10 hover:bg-white/20 rounded-lg transition"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh Telemetry
+          </button>
+        </div>
+      </div>
+
+      {/* Action Notification Banner */}
+      {actionMessage && (
+        <div
+          className={`p-4 rounded-xl text-xs font-medium flex items-center justify-between ${
+            actionMessage.type === 'success'
+              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+              : 'bg-rose-50 text-rose-800 border border-rose-200'
+          }`}
+        >
+          <span>{actionMessage.text}</span>
+          <button onClick={() => setActionMessage(null)} className="text-xs font-bold px-2">✕</button>
+        </div>
+      )}
+
+      {/* Sub-Navigation Tabs */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-stone-200 dark:border-stone-800">
+        {[
+          { id: 'overview', label: 'Executive Overview', icon: Activity },
+          { id: 'staff', label: 'Staff Management', icon: Users },
+          { id: 'delegations', label: 'Permission Delegation', icon: Key },
+          { id: 'database', label: 'Database Studio', icon: Database },
+          { id: 'settings', label: 'Institutional Settings', icon: Settings },
+          { id: 'emergency', label: 'Emergency Controls', icon: AlertOctagon },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id as any)}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition ${
+                isActive
+                  ? 'bg-[#203653] text-white shadow-sm'
+                  : 'bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 hover:bg-stone-200'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Tab 1: Overview */}
+      {activeTab === 'overview' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 rounded-xl">
+              <span className="text-xs font-medium text-stone-500">Student Residents</span>
+              <p className="text-2xl font-bold text-[#203653] dark:text-white mt-1">
+                {metrics?.totalStudents ?? '...'}
+              </p>
+              <span className="text-[11px] text-emerald-600 font-medium">
+                {metrics?.eligibleStudents ?? 0} Eligible for Allocation
+              </span>
+            </div>
+
+            <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 rounded-xl">
+              <span className="text-xs font-medium text-stone-500">Bed Occupancy</span>
+              <p className="text-2xl font-bold text-[#203653] dark:text-white mt-1">
+                {metrics?.occupancyRatePercent ?? 0}%
+              </p>
+              <span className="text-[11px] text-stone-500 font-medium">
+                {metrics?.occupiedSeats ?? 0} / {metrics?.totalSeats ?? 0} Beds Occupied
+              </span>
+            </div>
+
+            <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 rounded-xl">
+              <span className="text-xs font-medium text-stone-500">Hostel Staff</span>
+              <p className="text-2xl font-bold text-[#203653] dark:text-white mt-1">
+                {metrics?.totalStaff ?? '...'}
+              </p>
+              <span className="text-[11px] text-stone-500 font-medium">
+                {staffList.filter((s) => s.role === 'WARDEN').length} Wardens, {staffList.filter((s) => s.role === 'DEPUTY_WARDEN').length} Deputies
+              </span>
+            </div>
+
+            <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 rounded-xl">
+              <span className="text-xs font-medium text-stone-500">Active Delegations</span>
+              <p className="text-2xl font-bold text-[#2C8279] mt-1">
+                {metrics?.activeDelegations ?? 0}
+              </p>
+              <span className="text-[11px] text-stone-500 font-medium">
+                Time-bound Chief Warden authority
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-6 rounded-2xl space-y-4">
+              <h3 className="text-sm font-bold text-[#203653] dark:text-white flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#2C8279]" />
+                Institutional Governance Hierarchy
+              </h3>
+              <div className="p-4 bg-stone-50 dark:bg-stone-800/50 rounded-xl space-y-3 text-xs">
+                <div className="flex items-center justify-between border-b border-stone-200 dark:border-stone-700 pb-2">
+                  <span className="font-semibold text-[#203653] dark:text-stone-200">CHIEF WARDEN / SUPER ADMIN</span>
+                  <span className="bg-[#2C8279]/10 text-[#2C8279] px-2 py-0.5 rounded font-mono font-bold">ADM001 (Sole Singleton)</span>
+                </div>
+                <div className="pl-4 space-y-2 border-l-2 border-[#2C8279]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-stone-600 dark:text-stone-300">Warden (Building Scoped)</span>
+                    <span className="text-stone-500 font-mono">1 per hostel block</span>
+                  </div>
+                  <div className="pl-4 flex items-center justify-between text-stone-500">
+                    <span>↳ Deputy Warden</span>
+                    <span className="font-mono">1 per Warden</span>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between pt-2 border-t border-stone-200 dark:border-stone-700">
+                  <span className="font-semibold text-stone-700 dark:text-stone-300">HOSTEL OFFICE DESK</span>
+                  <span className="text-stone-500 font-mono">Independent Operations</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-6 rounded-2xl space-y-4">
+              <h3 className="text-sm font-bold text-[#203653] dark:text-white flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[#2C8279]" />
+                Quick Executive Operations
+              </h3>
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <button
+                  onClick={() => setActiveTab('delegations')}
+                  className="p-3 bg-stone-50 hover:bg-stone-100 dark:bg-stone-800 dark:hover:bg-stone-700 rounded-xl text-left border border-stone-200 dark:border-stone-700 transition"
+                >
+                  <Key className="w-4 h-4 text-[#2C8279] mb-1" />
+                  <span className="font-bold block text-stone-800 dark:text-white">Delegate Access</span>
+                  <span className="text-[11px] text-stone-500">Temporary delegation to staff</span>
+                </button>
+                <button
+                  onClick={() => setActiveTab('database')}
+                  className="p-3 bg-stone-50 hover:bg-stone-100 dark:bg-stone-800 dark:hover:bg-stone-700 rounded-xl text-left border border-stone-200 dark:border-stone-700 transition"
+                >
+                  <Database className="w-4 h-4 text-[#2C8279] mb-1" />
+                  <span className="font-bold block text-stone-800 dark:text-white">Database Studio</span>
+                  <span className="text-[11px] text-stone-500">Inspect tables & snapshots</span>
+                </button>
+                <button
+                  onClick={handleCreateBackup}
+                  className="p-3 bg-stone-50 hover:bg-stone-100 dark:bg-stone-800 dark:hover:bg-stone-700 rounded-xl text-left border border-stone-200 dark:border-stone-700 transition"
+                >
+                  <FileText className="w-4 h-4 text-[#2C8279] mb-1" />
+                  <span className="font-bold block text-stone-800 dark:text-white">Create Snapshot</span>
+                  <span className="text-[11px] text-stone-500">Atomic SHA-256 backup</span>
+                </button>
+                <button
+                  onClick={() => setActiveTab('emergency')}
+                  className="p-3 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/20 rounded-xl text-left border border-rose-200 dark:border-rose-900 transition"
+                >
+                  <AlertOctagon className="w-4 h-4 text-rose-600 mb-1" />
+                  <span className="font-bold block text-rose-800 dark:text-rose-300">Kill Switch</span>
+                  <span className="text-[11px] text-rose-600 dark:text-rose-400">Emergency pause allocation</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 2: Staff Management */}
+      {activeTab === 'staff' && (
+        <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl overflow-hidden shadow-sm">
+          <div className="p-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
+            <h2 className="text-sm font-bold text-[#203653] dark:text-white flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#2C8279]" />
+              Hostel Staff Roster & Hierarchy
+            </h2>
+            <span className="text-xs text-stone-500">{staffList.length} total staff accounts</span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-stone-50 dark:bg-stone-800 text-stone-600 dark:text-stone-300 font-semibold border-b border-stone-200 dark:border-stone-700">
+                <tr>
+                  <th className="p-3">Staff Identity</th>
+                  <th className="p-3">Role & Scope</th>
+                  <th className="p-3">Building Assignment</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
+                {staffList.map((staff) => (
+                  <tr key={staff.id} className="hover:bg-stone-50 dark:hover:bg-stone-800/50">
+                    <td className="p-3">
+                      <div className="font-bold text-stone-900 dark:text-white">{staff.full_name}</div>
+                      <div className="text-[11px] text-stone-500 font-mono">{staff.college_id} • {staff.email}</div>
+                    </td>
+                    <td className="p-3">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        staff.role === 'SUPER_ADMIN' ? 'bg-purple-100 text-purple-800' :
+                        staff.role === 'CHIEF_WARDEN' ? 'bg-blue-100 text-blue-800' :
+                        staff.role === 'WARDEN' ? 'bg-emerald-100 text-emerald-800' :
+                        staff.role === 'DEPUTY_WARDEN' ? 'bg-teal-100 text-teal-800' :
+                        'bg-stone-100 text-stone-800 dark:bg-stone-800 dark:text-stone-300'
+                      }`}>
+                        {staff.role}
+                      </span>
+                      <div className="text-[10px] text-stone-400 mt-0.5">Scope: {staff.scope_type}</div>
+                    </td>
+                    <td className="p-3">
+                      <div className="font-medium text-stone-700 dark:text-stone-300">
+                        {staff.building_name || 'All Hostels (System)'}
+                      </div>
+                      {staff.supervisor_warden_name && (
+                        <div className="text-[10px] text-stone-400">Supervisor: {staff.supervisor_warden_name}</div>
+                      )}
+                    </td>
+                    <td className="p-3">
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                        staff.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                      }`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${staff.is_active ? 'bg-emerald-500' : 'bg-rose-500'}`} />
+                        {staff.is_active ? 'Active' : 'Deactivated'}
+                      </span>
+                    </td>
+                    <td className="p-3 text-right">
+                      <button
+                        onClick={() => handleForceSessionBump(staff.id)}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 rounded transition"
+                        title="Bump session version and disconnect active logins"
+                      >
+                        Revoke Sessions
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3: Permission Delegations */}
+      {activeTab === 'delegations' && (
+        <div className="space-y-6">
+          {/* Grant Form */}
+          <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-6 rounded-2xl shadow-sm space-y-4">
+            <h2 className="text-sm font-bold text-[#203653] dark:text-white flex items-center gap-2">
+              <Key className="w-4 h-4 text-[#2C8279]" />
+              Grant Temporary Granular Authority
+            </h2>
+            <form onSubmit={handleGrantDelegation} className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div>
+                <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Grantee Staff Member</label>
+                <select
+                  value={granteeId}
+                  onChange={(e) => setGranteeId(e.target.value)}
+                  className="w-full p-2.5 border border-stone-300 dark:border-stone-700 rounded-xl bg-white dark:bg-stone-800 text-stone-900 dark:text-white"
+                  required
+                >
+                  <option value="">Select staff recipient...</option>
+                  {staffList.filter((s) => s.role !== 'SUPER_ADMIN').map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.full_name} ({s.college_id} - {s.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Permission Action</label>
+                <select
+                  value={permAction}
+                  onChange={(e) => setPermAction(e.target.value)}
+                  className="w-full p-2.5 border border-stone-300 dark:border-stone-700 rounded-xl bg-white dark:bg-stone-800 text-stone-900 dark:text-white"
+                >
+                  <option value="inventory.manage">inventory.manage (Edit rooms & beds)</option>
+                  <option value="cycle.manage">cycle.manage (Start/pause cycles)</option>
+                  <option value="student.edit_priority">student.edit_priority (Verify priorities)</option>
+                  <option value="fee.verify">fee.verify (Verify student fees)</option>
+                  <option value="complaint.manage">complaint.manage (Resolve complaints)</option>
+                  <option value="floor_plan.edit">floor_plan.edit (Draft CAD layouts)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Duration Window</label>
+                <select
+                  value={delegationHours}
+                  onChange={(e) => setDelegationHours(e.target.value)}
+                  className="w-full p-2.5 border border-stone-300 dark:border-stone-700 rounded-xl bg-white dark:bg-stone-800 text-stone-900 dark:text-white"
+                >
+                  <option value="4">4 Hours (Quick Task)</option>
+                  <option value="12">12 Hours (Half-day)</option>
+                  <option value="24">24 Hours (Full Day)</option>
+                  <option value="72">72 Hours (Weekend Window)</option>
+                  <option value="168">7 Days (Weekly Desk)</option>
+                </select>
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Delegation Justification Notes</label>
+                <input
+                  type="text"
+                  value={delegationNotes}
+                  onChange={(e) => setDelegationNotes(e.target.value)}
+                  placeholder="e.g. Authorized to verify Fall 2026 backlog fee payments"
+                  className="w-full p-2.5 border border-stone-300 dark:border-stone-700 rounded-xl bg-white dark:bg-stone-800 text-stone-900 dark:text-white"
+                />
+              </div>
+
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  className="w-full py-2.5 px-4 bg-[#2C8279] hover:bg-[#236b63] text-white font-semibold rounded-xl transition"
+                >
+                  Grant Delegation
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Active Delegations Table */}
+          <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl overflow-hidden shadow-sm">
+            <div className="p-4 border-b border-stone-200 dark:border-stone-800">
+              <h3 className="text-sm font-bold text-[#203653] dark:text-white">Active & Past Delegations</h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-stone-50 dark:bg-stone-800 text-stone-600 dark:text-stone-300 font-semibold border-b border-stone-200 dark:border-stone-700">
+                  <tr>
+                    <th className="p-3">Grantee</th>
+                    <th className="p-3">Delegated Action</th>
+                    <th className="p-3">Expires At</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
+                  {delegations.map((del) => (
+                    <tr key={del.id} className="hover:bg-stone-50 dark:hover:bg-stone-800/50">
+                      <td className="p-3">
+                        <div className="font-bold text-stone-900 dark:text-white">{del.grantee_name || del.grantee_user_id}</div>
+                        <div className="text-[11px] text-stone-500">{del.delegation_notes || 'No notes'}</div>
+                      </td>
+                      <td className="p-3">
+                        <span className="font-mono bg-stone-100 dark:bg-stone-800 px-2 py-0.5 rounded text-stone-800 dark:text-stone-200">
+                          {del.permission_action}
+                        </span>
+                      </td>
+                      <td className="p-3 text-stone-600 dark:text-stone-300">
+                        {new Date(del.expires_at).toLocaleString()}
+                      </td>
+                      <td className="p-3">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          del.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' : 'bg-stone-100 text-stone-600 dark:bg-stone-800 dark:text-stone-400'
+                        }`}>
+                          {del.status}
+                        </span>
+                      </td>
+                      <td className="p-3 text-right">
+                        {del.status === 'ACTIVE' && (
+                          <button
+                            onClick={() => handleRevokeDelegation(del.id)}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 rounded transition"
+                          >
+                            Revoke Now
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {delegations.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="p-6 text-center text-stone-500">
+                        No active permission delegations recorded.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: Database Studio */}
+      {activeTab === 'database' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {/* Tables List */}
+            <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-4 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#203653] dark:text-white flex items-center gap-1.5">
+                  <Database className="w-4 h-4 text-[#2C8279]" />
+                  Database Tables
+                </h3>
+                <span className="text-[11px] text-stone-400">{tables.length} tables</span>
+              </div>
+              <div className="space-y-1 max-h-96 overflow-y-auto">
+                {tables.map((t) => (
+                  <button
+                    key={t.tableName}
+                    onClick={() => handleInspectTable(t.tableName)}
+                    className={`w-full flex items-center justify-between p-2 rounded-lg text-xs transition ${
+                      selectedTable === t.tableName
+                        ? 'bg-[#203653] text-white font-semibold'
+                        : 'hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-700 dark:text-stone-300'
+                    }`}
+                  >
+                    <span className="font-mono">{t.tableName}</span>
+                    <span className="text-[11px] opacity-75">{t.rowCount} rows</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* SQL Console */}
+            <div className="md:col-span-2 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-4 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#203653] dark:text-white flex items-center gap-1.5">
+                  <Terminal className="w-4 h-4 text-[#2C8279]" />
+                  Controlled SQL Console
+                </h3>
+                <label className="flex items-center gap-1.5 text-xs text-rose-600 font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={breakGlass}
+                    onChange={(e) => setBreakGlass(e.target.checked)}
+                    className="rounded text-rose-600"
+                  />
+                  Break-Glass Mutation Guard
+                </label>
+              </div>
+
+              <textarea
+                value={rawSql}
+                onChange={(e) => setRawSql(e.target.value)}
+                placeholder="SELECT * FROM users LIMIT 10;"
+                rows={4}
+                className="w-full p-3 font-mono text-xs border border-stone-300 dark:border-stone-700 rounded-xl bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-[#2C8279]"
+              />
+
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-stone-500">
+                  Destructive commands on audit_logs & governance tables are strictly blocked.
+                </span>
+                <button
+                  onClick={handleExecuteSql}
+                  className="px-4 py-2 bg-[#203653] hover:bg-[#15253b] text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 transition"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  Execute Query
+                </button>
+              </div>
+
+              {queryResult && (
+                <div className="mt-3 p-3 bg-stone-50 dark:bg-stone-950 rounded-xl border border-stone-200 dark:border-stone-800 text-xs space-y-2">
+                  <div className="flex items-center justify-between text-stone-500 text-[11px]">
+                    <span>Returned {queryResult.rowCount} rows</span>
+                    <span>Time: {queryResult.executionTimeMs}ms</span>
+                  </div>
+                  <div className="max-h-48 overflow-auto font-mono text-[11px]">
+                    <pre>{JSON.stringify(queryResult.rows, null, 2)}</pre>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Table Data Preview */}
+          {selectedTable && (
+            <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl overflow-hidden shadow-sm">
+              <div className="p-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
+                <h4 className="text-sm font-bold text-[#203653] dark:text-white font-mono">
+                  Table Preview: {selectedTable}
+                </h4>
+                <span className="text-xs text-stone-500">Showing first 20 records</span>
+              </div>
+              <div className="overflow-x-auto max-h-80">
+                {tableRows.length > 0 ? (
+                  <table className="w-full text-left text-xs font-mono">
+                    <thead className="bg-stone-50 dark:bg-stone-800 border-b border-stone-200 dark:border-stone-700">
+                      <tr>
+                        {Object.keys(tableRows[0]).map((col) => (
+                          <th key={col} className="p-2.5 text-stone-600 dark:text-stone-300">{col}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
+                      {tableRows.map((r, i) => (
+                        <tr key={i} className="hover:bg-stone-50 dark:hover:bg-stone-800/50">
+                          {Object.values(r).map((val: any, j) => (
+                            <td key={j} className="p-2.5 truncate max-w-xs text-stone-700 dark:text-stone-300">
+                              {typeof val === 'object' ? JSON.stringify(val) : String(val)}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <div className="p-6 text-center text-stone-500 text-xs">Table is empty.</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Backups List */}
+          <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl overflow-hidden shadow-sm">
+            <div className="p-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#203653] dark:text-white flex items-center gap-2">
+                <FileText className="w-4 h-4 text-[#2C8279]" />
+                Institutional Database Backups & Snapshots
+              </h3>
+              <button
+                onClick={handleCreateBackup}
+                className="px-3 py-1.5 text-xs font-semibold bg-[#2C8279] text-white rounded-lg hover:bg-[#236b63] transition"
+              >
+                Take Snapshot
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-stone-50 dark:bg-stone-800 text-stone-600 dark:text-stone-300 font-semibold border-b border-stone-200 dark:border-stone-700">
+                  <tr>
+                    <th className="p-3">Backup Label</th>
+                    <th className="p-3">File / Manifest</th>
+                    <th className="p-3">Checksum (SHA-256)</th>
+                    <th className="p-3">Created At</th>
+                    <th className="p-3">Integrity</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
+                  {backups.map((b) => (
+                    <tr key={b.id} className="hover:bg-stone-50 dark:hover:bg-stone-800/50">
+                      <td className="p-3 font-semibold text-stone-900 dark:text-white">{b.backup_label}</td>
+                      <td className="p-3 font-mono text-stone-500 text-[11px]">{b.file_name}</td>
+                      <td className="p-3 font-mono text-[11px] text-stone-400 truncate max-w-xs">{b.sha256_checksum}</td>
+                      <td className="p-3 text-stone-500">{new Date(b.created_at).toLocaleString()}</td>
+                      <td className="p-3">
+                        <span className="inline-flex items-center gap-1 text-emerald-600 font-bold text-[11px]">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Verified
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                  {backups.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="p-6 text-center text-stone-500">
+                        No snapshots taken yet. Click "Take Snapshot" to capture current database state.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 5: Settings */}
+      {activeTab === 'settings' && (
+        <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-6 rounded-2xl shadow-sm space-y-4">
+          <h2 className="text-sm font-bold text-[#203653] dark:text-white flex items-center gap-2">
+            <Settings className="w-4 h-4 text-[#2C8279]" />
+            Dynamic System Settings & Quota Policies
+          </h2>
+          <div className="space-y-4 text-xs">
+            <div className="p-4 border border-stone-200 dark:border-stone-800 rounded-xl space-y-2">
+              <span className="font-bold text-stone-800 dark:text-stone-200">Allocation Turn Parameters</span>
+              <p className="text-stone-500 text-[11px]">
+                Default allocation cycle parameters: turn duration, waiting room threshold, and late grace periods.
+              </p>
+              <div className="grid grid-cols-3 gap-3 pt-2">
+                <div>
+                  <label className="text-[11px] text-stone-500 block mb-1">Turn Duration (s)</label>
+                  <input type="number" defaultValue={120} className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg text-xs" />
+                </div>
+                <div>
+                  <label className="text-[11px] text-stone-500 block mb-1">Grace Period (s)</label>
+                  <input type="number" defaultValue={360} className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg text-xs" />
+                </div>
+                <div>
+                  <label className="text-[11px] text-stone-500 block mb-1">Waiting Room Cap</label>
+                  <input type="number" defaultValue={100} className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg text-xs" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 6: Emergency Controls */}
+      {activeTab === 'emergency' && (
+        <div className="bg-rose-50/50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/50 p-6 rounded-2xl shadow-sm space-y-6">
+          <div className="flex items-center gap-3 text-rose-800 dark:text-rose-300">
+            <AlertOctagon className="w-6 h-6 text-rose-600" />
+            <div>
+              <h2 className="text-base font-bold">Emergency Operations & Campus Kill Switch</h2>
+              <p className="text-xs text-rose-600 dark:text-rose-400">
+                Restricted administrative procedures. Exercised exclusively under Chief Warden authority during system anomalies.
+              </p>
+            </div>
+          </div>
+
+          <div className="p-5 bg-white dark:bg-stone-900 border border-rose-200 dark:border-rose-900 rounded-xl space-y-4">
+            <h3 className="text-xs font-bold text-rose-800 dark:text-rose-300 uppercase tracking-wider">
+              1. Emergency Allocation Engine Kill Switch
+            </h3>
+            <p className="text-xs text-stone-600 dark:text-stone-300 leading-relaxed">
+              Instantly halts all active allocation cycles campus-wide, prevents turn increments, and locks seats against confirmation.
+            </p>
+            <div className="space-y-3">
+              <label className="block text-xs font-semibold text-stone-700 dark:text-stone-300">
+                Institutional Justification (Mandatory for Audit Log)
+              </label>
+              <input
+                type="text"
+                value={emergencyReason}
+                onChange={(e) => setEmergencyReason(e.target.value)}
+                placeholder="e.g. Server maintenance outage / network incident in BVB block"
+                className="w-full p-2.5 border border-stone-300 dark:border-stone-700 rounded-xl text-xs bg-stone-50 dark:bg-stone-800 text-stone-900 dark:text-white"
+              />
+              <button
+                onClick={handleEmergencyPause}
+                className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-xl text-xs transition flex items-center gap-2"
+              >
+                <Pause className="w-4 h-4" />
+                Activate Kill Switch (Pause Active Cycles)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

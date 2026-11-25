@@ -22,6 +22,12 @@ Repository Status: Active Development (Modular Monolith)
 10. **Cycle configuration**: Frozen and immutable once state transitions to `READY`. Rule modifications necessitate a new cycle configuration version.
 
 ## 3. Implementation Phases
+- [x] **Executive Command Centre & Institutional Governance (`/executive`)**:
+  - **Canonical Governance Hierarchy**: Verified and enforced the institutional governance structure: Chief Warden singleton as sole `SUPER_ADMIN` (`ADM001`), single active Warden per building block, and subordinate Deputy Wardens with building-scoped authority and cascading revocation.
+  - **Granular Time-Bound Permission Delegations**: Migration 059 schema added `permission_delegations`. Chief Warden can grant time-bounded operational permissions to staff members without altering their static institutional role. Dynamic permission resolution via `canAsync()` directly queries active PostgreSQL delegations.
+  - **Database Studio & Snapshot Engine**: Implemented `DatabaseStudioService` for controlled database table introspection, paginated viewing with automatic PII/credential redaction, controlled SQL execution with guard rails blocking destructive drops/truncates on audit logs and governance tables, and atomic SHA-256 backup creation.
+  - **Executive Command Centre Interface**: Delivered responsive executive command center component (`ExecutiveCommandCentre.tsx`) providing real-time telemetry KPI metrics, staff hierarchy roster, delegation management modal, database studio data grid and SQL console, and an emergency campus allocation kill switch.
+  - **Verification**: Authored `tests/executive_command_centre.test.ts` (10 tests passing). 0 TypeScript errors, clean server build, clean client build.
 - [x] **Launch Readiness Stabilization: P1 Dossier Dynamic Binding, Real Audit Trail & Genuine DOM Component Testing**:
   - **Dynamic Student Dossier**: Bound guardian and proctor details dynamically to active candidate records in `src/client/components/StudentRegistryView.tsx`; eliminated hardcoded sample values; added missing-data placeholders and date formatting in IST.
   - **Authoritative Audit Trail Drawer**: Connected `src/client/components/AdminDashboard.tsx` to `GET /api/admin/audit-logs`, replaced static July 2024 records, added in-drawer refresh, loading, empty, and error states.

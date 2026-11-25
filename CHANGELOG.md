@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Executive Command Centre & Institutional Governance Architecture (`/executive`)**:
+  - **Chief Warden Singleton & Sole Super Admin Authority**: Enforced canonical governance hierarchy where `ADM001` serves as the sole `SUPER_ADMIN` and `CHIEF_WARDEN` singleton, with strictly scoped building wardens and deputy wardens.
+  - **Granular Time-Bound Permission Delegation Engine**:
+    - Created `permission_delegations` relational table with action, scope, expiry, and revocation tracking.
+    - Implemented `DelegationService` (`src/executive/delegationService.ts`) providing `grantDelegation`, `revokeDelegation`, and `listDelegations`.
+    - Integrated `canAsync()` dynamic evaluation in `src/auth/policy.ts` resolving active, unexpired delegations directly from PostgreSQL.
+  - **Database Studio & Snapshot Engine**:
+    - Created `DatabaseStudioService` (`src/executive/databaseStudioService.ts`) providing table schema introspection, paginated row browsing with automatic PII/credential redaction (`password_hash`, `secret_encrypted`), and controlled SQL execution.
+    - Implemented strict safety guard blocking destructive mutations (`DROP`, `TRUNCATE`) against `audit_logs` and governance tables, requiring explicit break-glass confirmation for mutations.
+    - Added atomic database snapshot creator (`database_backups`) with SHA-256 checksums and table/row count metadata.
+  - **Executive Command Centre UI**:
+    - Built rich tabbed executive dashboard `src/client/components/executive/ExecutiveCommandCentre.tsx` with Telemetry Overview, Staff Roster & Hierarchy, Permission Delegation, Database Studio, System Settings, and Campus Emergency Controls.
+    - Registered dedicated navigation item in `src/client/config/navigation.ts` and route routing in `src/client/App.tsx`.
+  - **Emergency Operations & Campus Kill Switch**:
+    - Implemented `pauseAllActiveCycles` and `system_incidents` tracking to halt active allocation cycles across all blocks with mandatory audit trail logging.
+  - **Comprehensive Verification**: Authored `tests/executive_command_centre.test.ts` (10 tests passing, 100% pass rate) verifying route guards, staff management, time-bound delegations, database introspection, query security guards, and emergency kill switch operations. Clean typecheck and production client/server builds.
+
 ### Fixed
 - **Student Registry Dynamic Dossier Data Binding**:
   - Replaced hardcoded sample guardian placeholders (`"Dr. S. Ramesh (Father)"`) in `src/client/components/StudentRegistryView.tsx` with dynamic bindings from the selected candidate's profile (`parent_name`, `parent_relationship`, `parent_phone`, `parent_email`, `local_guardian_address`).

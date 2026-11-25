@@ -39,7 +39,10 @@ export type PermissionAction =
   | 'governance.manage'
   | 'governance.submit_action'
   | 'governance.review_action'
-  | 'governance.view';
+  | 'governance.view'
+  | 'executive.access'
+  | 'delegation.manage'
+  | 'database.admin';
 
 export interface AuthActor {
   id: string;
@@ -118,6 +121,9 @@ export const ROLE_PERMISSIONS: Record<SystemRole, PermissionAction[]> = {
     'governance.manage',
     'governance.review_action',
     'governance.view',
+    'executive.access',
+    'delegation.manage',
+    'database.admin',
   ],
   HOSTEL_OFFICE: [
     'student.view_self',
@@ -164,6 +170,9 @@ export const ROLE_PERMISSIONS: Record<SystemRole, PermissionAction[]> = {
     'governance.submit_action',
     'governance.review_action',
     'governance.view',
+    'executive.access',
+    'delegation.manage',
+    'database.admin',
   ],
 };
 
@@ -226,6 +235,49 @@ export function can(
   }
 
   return true;
+}
+
+/**
+ * Asynchronous permission check supporting active dynamic delegations.
+ */
+export async function canAsync(
+  actor: AuthActor,
+  action: PermissionAction,
+  db?: any,
+  resource?: ResourceContext
+): Promise<boolean> {
+  if (can(actor, action, resource)) {
+    return true;
+  }
+
+  // Check dynamic delegations if db is provided
+  if (db) {
+    try {
+      const res = await db.query(
+        `SELECT * FROM permission_delegations
+         WHERE grantee_user_id = $1 
+           AND permission_action = $2 
+           AND status = 'ACTIVE' 
+           AND expires_at > $3`,
+        [actor.id, action, new Date().toISOString()]
+      );
+      if (res.rows && res.rows.length > 0) {
+        for (const delegation of res.rows) {
+          if (!delegation.scope_id) {
+            return true;
+          }
+          if (resource?.building_id && delegation.scope_id === resource.building_id) {
+            return true;
+          }
+          if (resource?.student_id && delegation.scope_id === resource.student_id) {
+            return true;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return false;
 }
 
 export interface UserRoleRecord {

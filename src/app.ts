@@ -24,7 +24,10 @@ import { StudentAdmissionService } from './student/admissionService.js';
 import { MessMenuService } from './operations/messMenuService.js';
 import { AuthService } from './auth/service.js';
 import { GovernanceService } from './auth/governanceService.js';
-import { AuthActor, resolveAuthoritativeActor } from './auth/policy.js';
+import { AuthActor, resolveAuthoritativeActor, can } from './auth/policy.js';
+import { ExecutiveService } from './executive/executiveService.js';
+import { DelegationService } from './executive/delegationService.js';
+import { DatabaseStudioService } from './executive/databaseStudioService.js';
 
 export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   const isProd = process.env.NODE_ENV === 'production';
@@ -203,6 +206,9 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   const authService = new AuthService(database);
   const governanceService = new GovernanceService(database);
   (app as any).governanceService = governanceService;
+  const executiveService = new ExecutiveService(database);
+  const delegationService = new DelegationService(database);
+  const databaseStudioService = new DatabaseStudioService(database);
 
   // Helper auth extractor (enforces cryptographically signed JWT tokens, with test/dev compatibility)
   const extractActor = async (req: any): Promise<AuthActor> => {
@@ -2681,6 +2687,303 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       });
 
       return reply.send({ success: true, appointment_id: appointmentId, status: 'REVOKED' });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // ==============================================================================
+  // EXECUTIVE COMMAND CENTRE API ROUTES (Chief Warden & Super Admin)
+  // ==============================================================================
+
+  // Helper guard: Enforce authenticated Chief Warden singleton or Super Admin
+  const requireChiefWarden = async (req: any, reply: any): Promise<AuthActor | null> => {
+    const actor = await extractActor(req);
+    // Role must be CHIEF_WARDEN or SUPER_ADMIN
+    if (actor.role !== 'CHIEF_WARDEN' && actor.role !== 'SUPER_ADMIN') {
+      reply.code(403).send({ error: 'FORBIDDEN: Executive Command Centre is strictly reserved for the Chief Warden' });
+      return null;
+    }
+    // Verify singleton identity matches database
+    const govRes = await database.query(
+      `SELECT chief_warden_user_id FROM institutional_governance WHERE singleton_id = 1`
+    );
+    if (govRes.rows.length > 0 && govRes.rows[0].chief_warden_user_id !== actor.id && actor.role !== 'SUPER_ADMIN') {
+      reply.code(403).send({ error: 'FORBIDDEN: Actor is not the authoritative Chief Warden singleton' });
+      return null;
+    }
+    return actor;
+  };
+
+  // 1. Executive System Overview: GET /api/executive/overview
+  app.get('/api/executive/overview', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const metrics = await executiveService.getSystemOverview();
+      return reply.send({ success: true, metrics });
+    } catch (err: any) {
+      return reply.code(err.message?.startsWith('UNAUTHORIZED') ? 401 : 500).send({ error: err.message });
+    }
+  });
+
+  // 2. Staff Management: GET /api/executive/staff
+  app.get('/api/executive/staff', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const staff = await executiveService.listStaff();
+      return reply.send({ success: true, staff });
+    } catch (err: any) {
+      return reply.code(err.message?.startsWith('UNAUTHORIZED') ? 401 : 500).send({ error: err.message });
+    }
+  });
+
+  // Create Staff: POST /api/executive/staff
+  app.post('/api/executive/staff', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const { collegeId, email, fullName, password, role, scopeType, scopeId } = (req.body || {}) as any;
+      if (!collegeId || !email || !fullName || !password || !role) {
+        return reply.code(400).send({ error: 'MANDATORY_FIELDS: collegeId, email, fullName, password, role are required' });
+      }
+      const passwordHash = await authService.hashPassword(password);
+      const created = await executiveService.createStaff({
+        collegeId,
+        email,
+        fullName,
+        passwordHash,
+        role,
+        scopeType,
+        scopeId,
+        actorId: actor.id,
+      });
+      return reply.send({ success: true, staff: created });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // Update Staff: PUT /api/executive/staff/:id
+  app.put('/api/executive/staff/:id', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const staffUserId = req.params.id;
+      const { fullName, email, isActive, role, scopeType, scopeId } = (req.body || {}) as any;
+      const updated = await executiveService.updateStaff({
+        staffUserId,
+        fullName,
+        email,
+        isActive,
+        role,
+        scopeType,
+        scopeId,
+        actorId: actor.id,
+      });
+      return reply.send({ success: true, staff: updated });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // Force Session Revocation: POST /api/executive/staff/:id/revoke-sessions
+  app.post('/api/executive/staff/:id/revoke-sessions', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const staffUserId = req.params.id;
+      const { reason } = (req.body || {}) as any;
+      await executiveService.forceSessionRevocation(staffUserId, actor.id, reason || 'Chief Warden administrative session bump');
+      return reply.send({ success: true, staffUserId, message: 'Prior sessions invalidated' });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // 3. Permission Delegations: GET /api/executive/delegations
+  app.get('/api/executive/delegations', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const delegations = await delegationService.listDelegations();
+      return reply.send({ success: true, delegations });
+    } catch (err: any) {
+      return reply.code(err.message?.startsWith('UNAUTHORIZED') ? 401 : 500).send({ error: err.message });
+    }
+  });
+
+  // Grant Delegation: POST /api/executive/delegations
+  app.post('/api/executive/delegations', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const { granteeUserId, permissionAction, resourceType, scopeId, expiresAt, delegationNotes } = (req.body || {}) as any;
+      if (!granteeUserId || !permissionAction || !expiresAt) {
+        return reply.code(400).send({ error: 'MANDATORY_FIELDS: granteeUserId, permissionAction, expiresAt are required' });
+      }
+      const delegation = await delegationService.grantDelegation({
+        delegatorUserId: actor.id,
+        granteeUserId,
+        permissionAction,
+        resourceType,
+        scopeId,
+        expiresAt,
+        delegationNotes,
+      });
+      return reply.send({ success: true, delegation });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // Revoke Delegation: POST /api/executive/delegations/:id/revoke
+  app.post('/api/executive/delegations/:id/revoke', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const delegationId = req.params.id;
+      const { revocationReason } = (req.body || {}) as any;
+      const delegation = await delegationService.revokeDelegation({
+        delegationId,
+        revokedBy: actor.id,
+        revocationReason: revocationReason || 'Revoked by Chief Warden',
+      });
+      return reply.send({ success: true, delegation });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // 4. Database Studio: GET /api/executive/database/tables
+  app.get('/api/executive/database/tables', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const tables = await databaseStudioService.listTables();
+      return reply.send({ success: true, tables });
+    } catch (err: any) {
+      return reply.code(err.message?.startsWith('UNAUTHORIZED') ? 401 : 500).send({ error: err.message });
+    }
+  });
+
+  // Get Table Rows: GET /api/executive/database/tables/:table/rows
+  app.get('/api/executive/database/tables/:table/rows', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const tableName = req.params.table;
+      const page = parseInt(req.query.page || '1', 10);
+      const pageSize = parseInt(req.query.pageSize || '25', 10);
+      const data = await databaseStudioService.getTableRows(tableName, page, pageSize);
+      return reply.send({ success: true, ...data });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // Execute Controlled SQL Query: POST /api/executive/database/query
+  app.post('/api/executive/database/query', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const { sql, breakGlassConfirmed } = (req.body || {}) as any;
+      if (!sql) {
+        return reply.code(400).send({ error: 'MANDATORY_FIELDS: sql is required' });
+      }
+      const result = await databaseStudioService.executeControlledQuery(sql, actor.id, breakGlassConfirmed === true);
+      return reply.send({ success: true, ...result });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // 5. Database Backups: GET /api/executive/database/backups
+  app.get('/api/executive/database/backups', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const backups = await databaseStudioService.listBackups();
+      return reply.send({ success: true, backups });
+    } catch (err: any) {
+      return reply.code(err.message?.startsWith('UNAUTHORIZED') ? 401 : 500).send({ error: err.message });
+    }
+  });
+
+  // Create Backup Snapshot: POST /api/executive/database/backups
+  app.post('/api/executive/database/backups', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const { label } = (req.body || {}) as any;
+      const backup = await databaseStudioService.createBackupSnapshot(label || 'Manual Chief Warden Backup', actor.id);
+      return reply.send({ success: true, backup });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // 6. System Settings: GET /api/executive/settings
+  app.get('/api/executive/settings', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const settings = await executiveService.getSystemSettings();
+      return reply.send({ success: true, settings });
+    } catch (err: any) {
+      return reply.code(err.message?.startsWith('UNAUTHORIZED') ? 401 : 500).send({ error: err.message });
+    }
+  });
+
+  // Update System Setting: PUT /api/executive/settings/:key
+  app.put('/api/executive/settings/:key', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const key = req.params.key;
+      const { value, description } = (req.body || {}) as any;
+      await executiveService.updateSystemSetting(key, value, actor.id, description);
+      return reply.send({ success: true, key, value });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // 7. Emergency Operations & Kill Switch: POST /api/executive/emergency/pause-cycles
+  app.post('/api/executive/emergency/pause-cycles', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const { reason } = (req.body || {}) as any;
+      if (!reason) {
+        return reply.code(400).send({ error: 'MANDATORY_FIELDS: reason is required for emergency operations' });
+      }
+      const affectedCount = await executiveService.pauseAllActiveCycles(actor.id, reason);
+      return reply.send({ success: true, affectedCount, message: `Halted ${affectedCount} active cycles` });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // Record Emergency Incident: POST /api/executive/emergency/incidents
+  app.post('/api/executive/emergency/incidents', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const { incidentType, severity, description, affectedModule, actionTaken } = (req.body || {}) as any;
+      if (!incidentType || !severity || !description || !affectedModule || !actionTaken) {
+        return reply.code(400).send({ error: 'MANDATORY_FIELDS: incidentType, severity, description, affectedModule, actionTaken are required' });
+      }
+      const incident = await executiveService.recordIncident({
+        incidentType,
+        severity,
+        description,
+        affectedModule,
+        actionTaken,
+        actorId: actor.id,
+      });
+      return reply.send({ success: true, incident });
     } catch (err: any) {
       return reply.code(400).send({ error: err.message });
     }
