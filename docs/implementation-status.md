@@ -23,6 +23,8 @@ Repository Status: Active Development (Modular Monolith)
 
 ## 3. Implementation Phases
 - [x] **Backend Allotment Functionality Hardening & Multi-Pool Isolation**:
+  - **Dev Environment Privileged MFA Elevation**: Updated token generation in `src/app.ts` to allow local and development admin actions (e.g. cycle start/stop) without MFA step-up blocks while retaining strict production step-up rules.
+  - **Seed Profile Conflict Synchronization**: Updated `src/db/seed.ts` upsert to maintain `academic_year` and `quota_category` synchrony on re-seed, ensuring demo students map cleanly to active pilot pools.
   - **Enriched Seat Confirmation Contract (`confirmSeat`)**: Updated `confirmSeat` in `src/allocation/engine.ts` to return full allocation context (`allocationId`, `seatId`, `studentId`, `status: 'CURRENT'`, `roomNumber`, `seatLabel`, `buildingName`, `cycleId`, `confirmedAt`) for initial allocations and idempotent retries.
   - **Authoritative Allocation Confirmation Policy Check**: Added explicit RBAC policy validation `can(actor, 'allocation.confirm', { resource_type: 'ALLOCATION' })` in `confirmSeat` to prevent unauthorized execution.
   - **Multi-Pool Isolation in `getActiveTurn`**: Updated `getActiveTurn(cycleId, poolId?)` in `src/allocation/engine.ts` and `/api/allocation-pools/:id/active-turn` in `src/app.ts` to scope active turn queries by `pool_id`. Concurrent pools in a single cycle (e.g. General vs Merit) operate independently without overwriting turn telemetry.

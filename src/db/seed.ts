@@ -192,7 +192,9 @@ Students who wish to request a room change must apply within the official 48-hou
           priority_assignment_source, profile_submitted, profile_submitted_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
         ON CONFLICT (id) DO UPDATE
-          SET assigned_priority = EXCLUDED.assigned_priority,
+          SET academic_year = EXCLUDED.academic_year,
+              quota_category = EXCLUDED.quota_category,
+              assigned_priority = EXCLUDED.assigned_priority,
               eligibility_status = EXCLUDED.eligibility_status,
               fee_status = EXCLUDED.fee_status,
               fee_receipt_ref = EXCLUDED.fee_receipt_ref,

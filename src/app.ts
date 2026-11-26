@@ -585,7 +585,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       }
 
       // Generate signed JWT token with sub, ver (session_version epoch)
-      const tokenMfa = (process.env.NODE_ENV === 'test' && isPrivileged && !isEnrolled) ? 'TOTP' : 'NONE';
+      const tokenMfa = (process.env.NODE_ENV !== 'production' && isPrivileged && !isEnrolled) ? 'TOTP' : 'NONE';
       const token = app.jwt.sign(
         {
           sub: user.id,
