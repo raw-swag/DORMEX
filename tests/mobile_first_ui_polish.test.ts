@@ -65,9 +65,10 @@ describe('DORMEX Mobile-First Design System, Responsive Tokens & Component Verif
     it('provides comprehensive primary & more tabs for CHIEF_WARDEN role', () => {
       const nav: RoleNavConfig = getNavigationForRole('CHIEF_WARDEN');
       expect(nav.primaryTabs.length).toBe(4);
+      expect(nav.primaryTabs.some((t) => t.id === 'executive_command')).toBe(true);
       expect(nav.primaryTabs.some((t) => t.id === 'admin_overview')).toBe(true);
       expect(nav.primaryTabs.some((t) => t.id === 'admin_students')).toBe(true);
-      expect(nav.primaryTabs.some((t) => t.id === 'admin_floor_editor')).toBe(true);
+      expect(nav.moreTabs.some((t) => t.id === 'admin_floor_editor')).toBe(true);
       expect(nav.moreTabs.some((t) => t.id === 'office_mess_menu')).toBe(true);
     });
 

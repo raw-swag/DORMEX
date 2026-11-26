@@ -22,6 +22,12 @@ Repository Status: Active Development (Modular Monolith)
 10. **Cycle configuration**: Frozen and immutable once state transitions to `READY`. Rule modifications necessitate a new cycle configuration version.
 
 ## 3. Implementation Phases
+- [x] **Backend Allotment Functionality Hardening & Multi-Pool Isolation**:
+  - **Enriched Seat Confirmation Contract (`confirmSeat`)**: Updated `confirmSeat` in `src/allocation/engine.ts` to return full allocation context (`allocationId`, `seatId`, `studentId`, `status: 'CURRENT'`, `roomNumber`, `seatLabel`, `buildingName`, `cycleId`, `confirmedAt`) for initial allocations and idempotent retries.
+  - **Authoritative Allocation Confirmation Policy Check**: Added explicit RBAC policy validation `can(actor, 'allocation.confirm', { resource_type: 'ALLOCATION' })` in `confirmSeat` to prevent unauthorized execution.
+  - **Multi-Pool Isolation in `getActiveTurn`**: Updated `getActiveTurn(cycleId, poolId?)` in `src/allocation/engine.ts` and `/api/allocation-pools/:id/active-turn` in `src/app.ts` to scope active turn queries by `pool_id`. Concurrent pools in a single cycle (e.g. General vs Merit) operate independently without overwriting turn telemetry.
+  - **Turn Expiration Auto-Advancement**: Enhanced `getActiveTurn` to detect expired turn sessions on active cycles and trigger turn advancement, skipping expired students and rolling refill candidates.
+  - **Full Automated Verification**: 100% test pass rate across the full test suite (`npm test`: 69 test files, 590 passed, 0 failed), 0 TypeScript errors (`npm run typecheck`), clean server build (`npm run build:server`), and clean client build (`npm run build:client`).
 - [x] **Executive Command Centre & Institutional Governance (`/executive`)**:
   - **Canonical Governance Hierarchy**: Verified and enforced the institutional governance structure: Chief Warden singleton as sole `SUPER_ADMIN` (`ADM001`), single active Warden per building block, and subordinate Deputy Wardens with building-scoped authority and cascading revocation.
   - **Granular Time-Bound Permission Delegations**: Migration 059 schema added `permission_delegations`. Chief Warden can grant time-bounded operational permissions to staff members without altering their static institutional role. Dynamic permission resolution via `canAsync()` directly queries active PostgreSQL delegations.

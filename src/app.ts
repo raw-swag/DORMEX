@@ -1895,7 +1895,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         return reply.code(404).send({ error: 'Allocation pool not found' });
       }
       const cycleId = poolRes.rows[0].cycle_id;
-      const turnInfo = await allocationEngine.getActiveTurn(cycleId);
+      const turnInfo = await allocationEngine.getActiveTurn(cycleId, req.params.id);
       return reply.send({ session: turnInfo.session, cycleStatus: turnInfo.cycleStatus });
     } catch (err: any) {
       return reply.code(400).send({ error: err.message });

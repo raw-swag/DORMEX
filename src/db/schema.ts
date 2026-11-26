@@ -645,6 +645,10 @@ CREATE INDEX IF NOT EXISTS idx_rooms_floor_id ON rooms(floor_id);
 CREATE INDEX IF NOT EXISTS idx_seats_room_id ON seats(room_id);
 CREATE INDEX IF NOT EXISTS idx_allocations_seat_status ON allocations(seat_id, status);
 CREATE INDEX IF NOT EXISTS idx_floor_maps_floor_status_version ON floor_maps(floor_id, status, version DESC);
+CREATE INDEX IF NOT EXISTS idx_wre_cycle_status ON waiting_room_entries (cycle_id, status);
+CREATE INDEX IF NOT EXISTS idx_wre_pool_status_priority ON waiting_room_entries (pool_id, status, priority_number);
+CREATE INDEX IF NOT EXISTS idx_booking_sessions_cycle_status ON booking_sessions (cycle_id, status);
+CREATE INDEX IF NOT EXISTS idx_seats_status_room ON seats (status, room_id);
 
 
 

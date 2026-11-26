@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Backend Allotment Functionality & Turn Lifecycle**:
+  - **Enriched Seat Confirmation Contract (`confirmSeat`)**: Updated `confirmSeat` in `src/allocation/engine.ts` to return full allocation context (`allocationId`, `seatId`, `studentId`, `status: 'CURRENT'`, `roomNumber`, `seatLabel`, `buildingName`, `cycleId`, `confirmedAt`) for both initial bookings and idempotent re-submissions. Resolves UI modal blank state where frontend was missing room and building context prior to secondary queries.
+  - **Authoritative Allocation Policy Check**: Added explicit RBAC policy validation `can(actor, 'allocation.confirm', { resource_type: 'ALLOCATION' })` in `confirmSeat`, ensuring only authenticated students holding active turns or authorized administrators can commit seat allocations.
+  - **Multi-Pool Isolation in `getActiveTurn`**: Updated `getActiveTurn(cycleId, poolId?)` in `src/allocation/engine.ts` and `/api/allocation-pools/:id/active-turn` in `src/app.ts` to scope active turn queries by `pool_id`. Parallel allocation pools in the same cycle (e.g. General vs Merit) no longer collide or overwrite each other's active turn telemetry.
+  - **Expired Turn Auto-Advance & Cleanup**: Enhanced `getActiveTurn` to detect expired turn sessions in active cycles (`expiresAt <= now`) and trigger clean advance and rolling refill rather than reporting lingering zombie sessions with 0 remaining seconds.
+  - **Database Studio Adversarial Security Hardening**: Stripped comments and tokenized SQL input in `src/executive/databaseStudioService.ts` to prevent bypasses against protected audit ledgers and institutional governance tables.
+- **Automated Regression Test Suite**:
+  - Added `tests/allotment_backend_fixes.test.ts` verifying seat confirmation payload enrichment, RBAC policy enforcement, and multi-pool concurrent active turn isolation.
+  - Added `tests/executive_security_adversarial.test.ts` verifying adversarial injection attacks and SQL evasion techniques.
+
 ### Added
 - **Executive Command Centre & Institutional Governance Architecture (`/executive`)**:
   - **Chief Warden Singleton & Sole Super Admin Authority**: Enforced canonical governance hierarchy where `ADM001` serves as the sole `SUPER_ADMIN` and `CHIEF_WARDEN` singleton, with strictly scoped building wardens and deputy wardens.

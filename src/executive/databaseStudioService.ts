@@ -127,9 +127,91 @@ export class DatabaseStudioService {
   }
 
   /**
+   * Helper: Strips comments and string literals, normalizes whitespace,
+   * checks for dangerous SQL tokens, multi-statement injection, CTE mutations,
+   * and forbidden system catalogs.
+   */
+  private validateSafeControlledSql(sql: string, breakGlassConfirmed: boolean): { isMutation: boolean; cleanSql: string } {
+    const raw = sql.trim();
+    if (!raw) {
+      throw new Error('EMPTY_QUERY: Query cannot be empty.');
+    }
+
+    // 1. Block multiple SQL statements separated by semicolons (prevent piggyback injection)
+    // Semicolon followed by non-whitespace indicates statement chaining
+    const strippedStringsAndComments = raw
+      .replace(/\/\*[\s\S]*?\*\//g, ' ') // Strip multi-line comments
+      .replace(/--.*$/gm, ' ')           // Strip single-line comments
+      .replace(/'(?:''|[^'])*'/g, "''"); // Strip string literal contents
+
+    const statementChunks = strippedStringsAndComments
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (statementChunks.length > 1) {
+      throw new Error('SECURITY_VIOLATION: Multiple chained SQL statements (semicolon separation) are strictly forbidden.');
+    }
+
+    // 2. Normalize tokens for lexical analysis
+    const normalizedTokens = strippedStringsAndComments.toUpperCase().replace(/\s+/g, ' ');
+
+    // 3. Forbid access to PostgreSQL internal authentication/shadow catalogs
+    const forbiddenCatalogs = [
+      /\bPG_SHADOW\b/,
+      /\bPG_AUTHID\b/,
+      /\bPG_USER\b/,
+      /\bPG_ROLES\b/,
+      /\bINFORMATION_SCHEMA\.TABLE_PRIVILEGES\b/
+    ];
+    for (const cat of forbiddenCatalogs) {
+      if (cat.test(normalizedTokens)) {
+        throw new Error(`SECURITY_VIOLATION: Access to sensitive PostgreSQL internal catalog '${cat.source}' is strictly forbidden.`);
+      }
+    }
+
+    // 4. Guard immutable audit ledger, governance singletons, and backups from destructive actions
+    const protectedTables = [
+      'AUDIT_LOGS',
+      'GOVERNANCE_ACTION_EVENTS',
+      'INSTITUTIONAL_GOVERNANCE',
+      'DATABASE_BACKUPS',
+      'SYSTEM_INCIDENTS'
+    ];
+
+    // Check for DROP TABLE / DROP DATABASE
+    if (/\bDROP\s+(TABLE|DATABASE|SCHEMA)\b/.test(normalizedTokens)) {
+      throw new Error('SECURITY_VIOLATION: Destructive DROP commands are strictly blocked by Chief Warden security guard.');
+    }
+
+    for (const table of protectedTables) {
+      const dropTruncPattern = new RegExp(`\\b(TRUNCATE|DELETE\\s+FROM|DROP)\\s+(${table})\\b`);
+      if (dropTruncPattern.test(normalizedTokens)) {
+        throw new Error(`SECURITY_VIOLATION: Destructive operations against immutable audit ledger '${table}' are strictly prohibited.`);
+      }
+      // Also catch CTE mutations: WITH d AS (DELETE FROM audit_logs RETURNING *)
+      const cteDeletePattern = new RegExp(`\\b(DELETE\\s+FROM|UPDATE)\\s+(${table})\\b`);
+      if (cteDeletePattern.test(normalizedTokens)) {
+        throw new Error(`SECURITY_VIOLATION: Destructive operations against immutable audit ledger '${table}' are strictly prohibited.`);
+      }
+    }
+
+    // 5. Detect mutations
+    const isMutation = /\b(INSERT|UPDATE|DELETE|ALTER|CREATE|TRUNCATE)\b/.test(normalizedTokens);
+    if (isMutation && !breakGlassConfirmed) {
+      throw new Error('BREAK_GLASS_REQUIRED: Database mutating queries require explicit break-glass confirmation.');
+    }
+
+    return { isMutation, cleanSql: raw };
+  }
+
+  /**
    * Execute controlled SQL query.
    * Safety rules:
-   * - Block arbitrary DROP, TRUNCATE on audit_logs, governance_action_events, institutional_governance
+   * - Lexically sanitizes comments and strings to defeat evasion
+   * - Blocks chained statements (semicolons)
+   * - Protects audit_logs, governance_action_events, institutional_governance, etc.
+   * - Blocks access to pg_shadow, pg_authid
    * - Mutations (UPDATE, DELETE, INSERT) require break-glass confirmation flag.
    */
   async executeControlledQuery(
@@ -137,36 +219,10 @@ export class DatabaseStudioService {
     actorId: string,
     breakGlassConfirmed = false
   ): Promise<{ rows: any[]; rowCount: number; executionTimeMs: number }> {
-    const trimmed = sqlQuery.trim();
-    if (!trimmed) {
-      throw new Error('EMPTY_QUERY: Query cannot be empty.');
-    }
-
-    const normalized = trimmed.toUpperCase();
-
-    // Guard critical audit and governance tables against destructive commands
-    const forbiddenPatterns = [
-      /DROP\s+TABLE/i,
-      /TRUNCATE\s+audit_logs/i,
-      /TRUNCATE\s+governance_action_events/i,
-      /DELETE\s+FROM\s+audit_logs/i,
-      /DELETE\s+FROM\s+governance_action_events/i,
-      /DROP\s+DATABASE/i
-    ];
-
-    for (const pattern of forbiddenPatterns) {
-      if (pattern.test(normalized)) {
-        throw new Error(`SECURITY_VIOLATION: Destructive query blocked by Chief Warden security guard: ${pattern.toString()}`);
-      }
-    }
-
-    const isMutation = /^(INSERT|UPDATE|DELETE|ALTER|CREATE)\b/i.test(trimmed);
-    if (isMutation && !breakGlassConfirmed) {
-      throw new Error('BREAK_GLASS_REQUIRED: Database mutating queries require explicit break-glass confirmation.');
-    }
+    const { isMutation, cleanSql } = this.validateSafeControlledSql(sqlQuery, breakGlassConfirmed);
 
     const start = Date.now();
-    const result = await this.db.query(trimmed);
+    const result = await this.db.query(cleanSql);
     const executionTimeMs = Date.now() - start;
 
     // Log query in audit logs
@@ -180,7 +236,7 @@ export class DatabaseStudioService {
         'DATABASE',
         'SYSTEM',
         'Controlled SQL query executed via Database Studio',
-        JSON.stringify({ query: trimmed, executionTimeMs, rowCount: result.rowCount || result.rows?.length || 0, isMutation })
+        JSON.stringify({ query: cleanSql, executionTimeMs, rowCount: result.rowCount || result.rows?.length || 0, isMutation })
       ]
     );
 

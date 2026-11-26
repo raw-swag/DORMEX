@@ -23,7 +23,11 @@ const path = require('path');
 const { buildApp } = require(path.join(__dirname, '../dist/app.js'));
 const { getDatabaseService, resetDatabaseInstance } = require(path.join(__dirname, '../dist/db/index.js'));
 
-const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const CHROME_PATH = fs.existsSync('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe')
+  ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+  : (fs.existsSync('C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe')
+      ? 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+      : 'msedge');
 const CDP_PORT = 9222;
 const SERVER_PORT = 3000;
 const BASE_URL = `http://127.0.0.1:${SERVER_PORT}`;

@@ -616,7 +616,21 @@ export class AllocationEngineService {
     seatId: string,
     actor: AuthActor,
     idempotencyKey?: string
-  ): Promise<{ allocationId: string; seatId: string; studentId: string; status: 'CURRENT' }> {
+  ): Promise<{
+    allocationId: string;
+    seatId: string;
+    studentId: string;
+    status: 'CURRENT';
+    roomNumber?: string;
+    seatLabel?: string;
+    buildingName?: string;
+    cycleId?: string;
+    confirmedAt?: string;
+  }> {
+    if (!can(actor, 'allocation.confirm', { resource_type: 'ALLOCATION' })) {
+      throw new Error('FORBIDDEN: Insufficient permissions to confirm allocation');
+    }
+
     let affectedCycleId: string | null = null;
 
     const result = await this.db.transaction(async (client) => {
@@ -639,15 +653,27 @@ export class AllocationEngineService {
       // Check idempotency if key was previously submitted
       if (idempotencyKey && session.idempotency_key === idempotencyKey && session.status === 'CONFIRMED') {
         const allocRes = await client.query(
-          `SELECT * FROM allocations WHERE cycle_id = $1 AND student_id = $2 AND status = 'CURRENT'`,
+          `SELECT a.*, r.room_number, s.seat_label, b.name as building_name
+           FROM allocations a
+           LEFT JOIN seats s ON a.seat_id = s.id
+           LEFT JOIN rooms r ON s.room_id = r.id
+           LEFT JOIN floors f ON r.floor_id = f.id
+           LEFT JOIN buildings b ON f.building_id = b.id
+           WHERE a.cycle_id = $1 AND a.student_id = $2 AND a.status = 'CURRENT'`,
           [session.cycle_id, session.student_id]
         );
         if (allocRes.rows.length > 0) {
+          const row = allocRes.rows[0];
           return {
-            allocationId: allocRes.rows[0].id,
-            seatId: allocRes.rows[0].seat_id,
+            allocationId: row.id,
+            seatId: row.seat_id,
             studentId: session.student_id,
             status: 'CURRENT' as const,
+            roomNumber: row.room_number,
+            seatLabel: row.seat_label,
+            buildingName: row.building_name,
+            cycleId: session.cycle_id,
+            confirmedAt: row.allocated_at,
           };
         }
       }
@@ -677,7 +703,7 @@ export class AllocationEngineService {
 
       // 2. Verify seat operational status & availability
       const seatRes = await client.query(
-        `SELECT s.id, s.status, s.room_id, r.room_number, r.is_blocked, r.floor_id, f.floor_number,
+        `SELECT s.id, s.status, s.seat_label, s.room_id, r.room_number, r.is_blocked, r.floor_id, f.floor_number,
                 b.id as building_id, b.name as building_name, b.is_active as building_active
          FROM seats s
          JOIN rooms r ON s.room_id = r.id
@@ -906,6 +932,11 @@ export class AllocationEngineService {
         seatId,
         studentId: session.student_id,
         status: 'CURRENT' as const,
+        roomNumber: seat.room_number,
+        seatLabel: seat.seat_label || seatId,
+        buildingName: seat.building_name,
+        cycleId: session.cycle_id,
+        confirmedAt: now.toISOString(),
       };
     });
 
@@ -1326,9 +1357,9 @@ export class AllocationEngineService {
   }
 
   /**
-   * Get authoritative active turn details for an allocation cycle.
+   * Get authoritative active turn details for an allocation cycle or specific pool.
    */
-  async getActiveTurn(cycleId: string): Promise<{
+  async getActiveTurn(cycleId: string, poolId?: string): Promise<{
     cycleId: string;
     cycleStatus: string;
     hasActiveTurn: boolean;
@@ -1353,27 +1384,40 @@ export class AllocationEngineService {
     }
     const cycleStatus = cycleRes.rows[0].status;
 
-    // Fetch active session if any
-    const sessRes = await this.db.query(
-      `SELECT bs.*, sp.full_name, sp.college_id, sp.department, sp.assigned_priority, wre.priority_number
-       FROM booking_sessions bs
-       JOIN student_profiles sp ON bs.student_id = sp.id
-       LEFT JOIN waiting_room_entries wre ON bs.cycle_id = wre.cycle_id AND bs.student_id = wre.student_id
-       WHERE bs.cycle_id = $1 AND bs.status = 'ACTIVE'
-       LIMIT 1`,
-      [cycleId]
-    );
+    // Fetch active session if any (filter by pool if poolId specified)
+    const sessQuery = poolId
+      ? `SELECT bs.*, sp.full_name, sp.college_id, sp.department, sp.assigned_priority, wre.priority_number
+         FROM booking_sessions bs
+         JOIN student_profiles sp ON bs.student_id = sp.id
+         LEFT JOIN waiting_room_entries wre ON bs.cycle_id = wre.cycle_id AND bs.student_id = wre.student_id
+         WHERE bs.cycle_id = $1 AND bs.pool_id = $2 AND bs.status = 'ACTIVE'
+         LIMIT 1`
+      : `SELECT bs.*, sp.full_name, sp.college_id, sp.department, sp.assigned_priority, wre.priority_number
+         FROM booking_sessions bs
+         JOIN student_profiles sp ON bs.student_id = sp.id
+         LEFT JOIN waiting_room_entries wre ON bs.cycle_id = wre.cycle_id AND bs.student_id = wre.student_id
+         WHERE bs.cycle_id = $1 AND bs.status = 'ACTIVE'
+         LIMIT 1`;
+    const sessParams = poolId ? [cycleId, poolId] : [cycleId];
+    const sessRes = await this.db.query(sessQuery, sessParams);
 
-    const countsRes = await this.db.query(
-      `SELECT
-         COUNT(CASE WHEN status = 'WAITING' THEN 1 END) as waiting_count,
-         COUNT(CASE WHEN status = 'ADMITTED' THEN 1 END) as admitted_count,
-         COUNT(CASE WHEN status = 'ACTIVE_TURN' THEN 1 END) as active_turn_count,
-         COUNT(CASE WHEN status = 'CONFIRMED' THEN 1 END) as confirmed_count
-       FROM waiting_room_entries
-       WHERE cycle_id = $1`,
-      [cycleId]
-    );
+    const countsQuery = poolId
+      ? `SELECT
+           COUNT(CASE WHEN status = 'WAITING' THEN 1 END) as waiting_count,
+           COUNT(CASE WHEN status = 'ADMITTED' THEN 1 END) as admitted_count,
+           COUNT(CASE WHEN status = 'ACTIVE_TURN' THEN 1 END) as active_turn_count,
+           COUNT(CASE WHEN status = 'CONFIRMED' THEN 1 END) as confirmed_count
+         FROM waiting_room_entries
+         WHERE cycle_id = $1 AND pool_id = $2`
+      : `SELECT
+           COUNT(CASE WHEN status = 'WAITING' THEN 1 END) as waiting_count,
+           COUNT(CASE WHEN status = 'ADMITTED' THEN 1 END) as admitted_count,
+           COUNT(CASE WHEN status = 'ACTIVE_TURN' THEN 1 END) as active_turn_count,
+           COUNT(CASE WHEN status = 'CONFIRMED' THEN 1 END) as confirmed_count
+         FROM waiting_room_entries
+         WHERE cycle_id = $1`;
+    const countsParams = poolId ? [cycleId, poolId] : [cycleId];
+    const countsRes = await this.db.query(countsQuery, countsParams);
 
     const totalWaiting = parseInt(countsRes.rows[0]?.waiting_count || '0', 10);
     const totalAdmitted = parseInt(countsRes.rows[0]?.admitted_count || '0', 10) + parseInt(countsRes.rows[0]?.active_turn_count || '0', 10);
@@ -1399,6 +1443,23 @@ export class AllocationEngineService {
     if (cycleStatus === 'PAUSED' && sess.idempotency_key && sess.idempotency_key.startsWith('PAUSED_REMAINING:')) {
       const parsed = parseInt(sess.idempotency_key.replace('PAUSED_REMAINING:', ''), 10);
       if (!isNaN(parsed)) remainingSeconds = parsed;
+    }
+
+    // Auto-advance/expire lingering expired turns in active cycles
+    if (cycleStatus === 'ACTIVE' && remainingSeconds === 0 && exp <= now) {
+      if (sess.pool_id) {
+        await this.advancePoolTurn(sess.pool_id).catch(() => {});
+      }
+      return {
+        cycleId,
+        cycleStatus,
+        hasActiveTurn: false,
+        session: null,
+        candidate: null,
+        totalWaiting,
+        totalAdmitted,
+        totalConfirmed,
+      };
     }
 
     return {
