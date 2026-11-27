@@ -50,6 +50,13 @@ export const PortalSelectionView: React.FC = () => {
   const [showRecoveryModal, setShowRecoveryModal] = useState<boolean>(false);
   const [showActivationModal, setShowActivationModal] = useState<boolean>(false);
   const [showEmergencyRecoveryModal, setShowEmergencyRecoveryModal] = useState<boolean>(false);
+  const [showEnrollmentModal, setShowEnrollmentModal] = useState<boolean>(false);
+  const [showLostAuthModal, setShowLostAuthModal] = useState<boolean>(false);
+  const [lostAuthIdentifier, setLostAuthIdentifier] = useState<string>('');
+  const [lostAuthChallenge, setLostAuthChallenge] = useState<string | null>(null);
+  const [lostAuthCode, setLostAuthCode] = useState<string>('');
+  const [lostAuthLoading, setLostAuthLoading] = useState<boolean>(false);
+  const [lostAuthResult, setLostAuthResult] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Password Recovery state inside recovery modal
   const [forgotIdentifier, setForgotIdentifier] = useState<string>('');
@@ -559,19 +566,228 @@ export const PortalSelectionView: React.FC = () => {
         </div>
       </main>
 
-      {/* MFA Challenge Modal (Prompted when backend requires TOTP) */}
+      {/* MFA Challenge Modal (Prompted when backend requires TOTP or Email OTP) */}
       {mfaChallenge && (
-        <MfaChallengeModal
-          challengeToken={mfaChallenge.challengeToken}
-          onSuccess={(verifiedSession) => {
-            completeMfaVerification(verifiedSession);
+        mfaChallenge.mfaMethod === 'TOTP_ENROLLMENT' ? (
+          <MfaEnrollmentModal
+            challengeToken={mfaChallenge.challengeToken}
+            onSuccess={() => {
+              clearMfaChallenge();
+              window.location.reload();
+            }}
+            onCancel={() => {
+              clearMfaChallenge();
+            }}
+          />
+        ) : (
+          <MfaChallengeModal
+            challengeToken={mfaChallenge.challengeToken}
+            mfaMethod={mfaChallenge.mfaMethod}
+            maskedEmail={mfaChallenge.maskedEmail}
+            onSuccess={(verifiedSession) => {
+              completeMfaVerification(verifiedSession);
+            }}
+            onCancel={() => {
+              clearMfaChallenge();
+            }}
+            onFallbackRecovery={() => {
+              clearMfaChallenge();
+              setShowEmergencyRecoveryModal(true);
+            }}
+            onRequestLostAuthenticator={() => {
+              clearMfaChallenge();
+              setLostAuthIdentifier(authIdInput.trim());
+              setShowLostAuthModal(true);
+            }}
+          />
+        )
+      )}
+
+      {/* Lost Authenticator Email Recovery Modal */}
+      {showLostAuthModal && (
+        <div
+          className="fixed inset-0 z-50 bg-[#080F1C]/80 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="lost-auth-modal-title"
+        >
+          <div className="bg-white dark:bg-[#111F32] rounded-2xl max-w-md w-full p-6 space-y-4 border border-[#E2E6E8] dark:border-[#293B52] shadow-2xl">
+            <div className="flex items-start justify-between border-b border-[#E2E6E8] dark:border-[#293B52] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#EBF3FC] dark:bg-[#0E2442] text-[#1D63B8] dark:text-[#60A5FA] flex items-center justify-center font-bold shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 id="lost-auth-modal-title" className="text-base font-bold text-[#203653] dark:text-[#F1F5F9]">
+                    Recover Lost Authenticator
+                  </h3>
+                  <p className="text-xs text-[#627084] dark:text-[#91A4BA]">
+                    Verify identity using your registered institutional email
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLostAuthModal(false)}
+                className="p-1 rounded-lg text-[#627084] dark:text-[#91A4BA] hover:bg-slate-100 dark:hover:bg-[#17283D]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {lostAuthResult && (
+              <div
+                role="alert"
+                className={`p-3 rounded-lg text-xs font-medium flex items-start gap-2 ${
+                  lostAuthResult.type === 'success'
+                    ? 'bg-[#E7F2ED] dark:bg-[#0E2F2B] border border-[#A8D5C2] text-[#1E7B54] dark:text-[#63D6C6]'
+                    : 'bg-[#FDE8E8] dark:bg-[#2D1214] border border-[#F8B4B4] text-[#C93B3B] dark:text-[#F87171]'
+                }`}
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{lostAuthResult.message}</span>
+              </div>
+            )}
+
+            {!lostAuthChallenge ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!lostAuthIdentifier.trim()) return;
+                  setLostAuthLoading(true);
+                  setLostAuthResult(null);
+                  try {
+                    const res = await apiFetch('/api/auth/recovery/request-lost-authenticator', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ identifier: lostAuthIdentifier.trim() }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Failed to dispatch recovery instructions');
+                    if (data.challengeToken) {
+                      setLostAuthChallenge(data.challengeToken);
+                      setLostAuthResult({
+                        type: 'success',
+                        message: `Recovery code dispatched to ${data.maskedEmail || 'registered institutional email'}.`,
+                      });
+                    } else {
+                      setLostAuthResult({ type: 'success', message: data.message });
+                    }
+                  } catch (err: any) {
+                    setLostAuthResult({ type: 'error', message: err.message });
+                  } finally {
+                    setLostAuthLoading(false);
+                  }
+                }}
+                className="space-y-4"
+              >
+                <div>
+                  <label className="text-xs font-semibold text-[#203653] dark:text-[#F1F5F9] block mb-1">
+                    Institutional ID or Registered Email
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={lostAuthIdentifier}
+                    onChange={(e) => setLostAuthIdentifier(e.target.value)}
+                    placeholder="e.g. 1SI25CS042 or user@sit.ac.in"
+                    className="w-full text-xs font-mono bg-[#F7F6F1] dark:bg-[#0A1626] border rounded-xl px-3.5 py-2.5 text-[#203653] dark:text-[#F1F5F9] outline-none"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowLostAuthModal(false)}
+                    className="px-3 py-2 text-xs text-[#627084] dark:text-[#91A4BA]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={lostAuthLoading}
+                    className="px-4 py-2 bg-[#016A62] text-white text-xs font-bold rounded-xl shadow-xs disabled:opacity-50"
+                  >
+                    {lostAuthLoading ? 'Dispatching...' : 'Send Recovery OTP'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!lostAuthCode.trim()) return;
+                  setLostAuthLoading(true);
+                  setLostAuthResult(null);
+                  try {
+                    const res = await apiFetch('/api/auth/recovery/complete-lost-authenticator', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        challengeToken: lostAuthChallenge,
+                        code: lostAuthCode.trim(),
+                      }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok) throw new Error(data.error || 'Recovery verification failed');
+                    setShowLostAuthModal(false);
+                    // Open enrollment modal to re-enroll immediately
+                    setShowEnrollmentModal(true);
+                  } catch (err: any) {
+                    setLostAuthResult({ type: 'error', message: err.message });
+                  } finally {
+                    setLostAuthLoading(false);
+                  }
+                }}
+                className="space-y-4"
+              >
+                <div>
+                  <label className="text-xs font-semibold text-[#203653] dark:text-[#F1F5F9] block mb-1">
+                    Enter 6-Digit Email Recovery Code
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={6}
+                    value={lostAuthCode}
+                    onChange={(e) => setLostAuthCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder="000000"
+                    className="w-full text-center text-xl font-mono tracking-widest bg-[#F7F6F1] dark:bg-[#0A1626] border rounded-xl py-2.5 px-3 text-[#203653] dark:text-[#F1F5F9] outline-none"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLostAuthChallenge(null);
+                      setLostAuthCode('');
+                    }}
+                    className="px-3 py-2 text-xs text-[#627084] dark:text-[#91A4BA]"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={lostAuthLoading || lostAuthCode.length !== 6}
+                    className="px-4 py-2 bg-[#016A62] text-white text-xs font-bold rounded-xl shadow-xs disabled:opacity-50"
+                  >
+                    {lostAuthLoading ? 'Verifying...' : 'Authorize Recovery'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Mandatory / Immediate Re-enrollment Modal */}
+      {showEnrollmentModal && (
+        <MfaEnrollmentModal
+          onSuccess={() => {
+            setShowEnrollmentModal(false);
+            window.location.reload();
           }}
           onCancel={() => {
-            clearMfaChallenge();
-          }}
-          onFallbackRecovery={() => {
-            clearMfaChallenge();
-            setShowEmergencyRecoveryModal(true);
+            setShowEnrollmentModal(false);
           }}
         />
       )}

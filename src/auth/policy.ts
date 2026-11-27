@@ -477,3 +477,63 @@ export function resolveAuthoritativeActor(rows: UserRoleRecord[]): AuthActor {
 export function isPrivilegedRole(role: string): boolean {
   return ['CHIEF_WARDEN', 'SUPER_ADMIN', 'WARDEN', 'DEPUTY_WARDEN'].includes(role);
 }
+
+export type MfaEnforcementPolicy = 'MANDATORY_TOTP' | 'TOTP_OR_EMAIL_OTP' | 'EMAIL_OTP_ONLY';
+
+export interface RoleMfaConfig {
+  policy: MfaEnforcementPolicy;
+  allowEmailFallbackForRecovery: boolean;
+  requiresStepUp: boolean;
+}
+
+export const ROLE_MFA_POLICIES: Record<SystemRole, RoleMfaConfig> = {
+  SUPER_ADMIN: {
+    policy: 'MANDATORY_TOTP',
+    allowEmailFallbackForRecovery: true, // Requires audited recovery flow with mandatory TOTP re-enrollment
+    requiresStepUp: true,
+  },
+  CHIEF_WARDEN: {
+    policy: 'MANDATORY_TOTP',
+    allowEmailFallbackForRecovery: true,
+    requiresStepUp: true,
+  },
+  WARDEN: {
+    policy: 'MANDATORY_TOTP',
+    allowEmailFallbackForRecovery: true,
+    requiresStepUp: true,
+  },
+  DEPUTY_WARDEN: {
+    policy: 'MANDATORY_TOTP',
+    allowEmailFallbackForRecovery: true,
+    requiresStepUp: true,
+  },
+  HOSTEL_OFFICE: {
+    // Current active policy: TOTP_OR_EMAIL_OTP.
+    // Configurable via DORMEX_MANDATORY_TOTP_OFFICE env flag or documented institutional approval.
+    // High-consequence permissions held: student.manage, student.edit_priority, fee.verify, floor_plan.publish, cycle.publish, audit.view
+    policy: process.env.DORMEX_MANDATORY_TOTP_OFFICE === 'true' ? 'MANDATORY_TOTP' : 'TOTP_OR_EMAIL_OTP',
+    allowEmailFallbackForRecovery: true,
+    requiresStepUp: process.env.DORMEX_MANDATORY_TOTP_OFFICE === 'true',
+  },
+  PROCTOR: {
+    policy: 'TOTP_OR_EMAIL_OTP',
+    allowEmailFallbackForRecovery: true,
+    requiresStepUp: false,
+  },
+  STUDENT: {
+    policy: 'TOTP_OR_EMAIL_OTP',
+    allowEmailFallbackForRecovery: true,
+    requiresStepUp: false,
+  },
+};
+
+export function getMfaPolicyForRole(role: string): RoleMfaConfig {
+  if (role in ROLE_MFA_POLICIES) {
+    return ROLE_MFA_POLICIES[role as SystemRole];
+  }
+  return {
+    policy: 'TOTP_OR_EMAIL_OTP',
+    allowEmailFallbackForRecovery: true,
+    requiresStepUp: false,
+  };
+}

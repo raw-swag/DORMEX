@@ -753,4 +753,41 @@ export const ALL_33_SCHEMA_TABLES: TableRequirement[] = [
     ],
     primaryKey: ['key_hash'],
   },
+  {
+    tableName: 'email_otps',
+    columns: [
+      { name: 'id', expectedTypes: ['text'], nullable: false },
+      { name: 'user_id', expectedTypes: ['text'], nullable: false },
+      { name: 'challenge_id', expectedTypes: ['text'], nullable: false },
+      { name: 'otp_hash', expectedTypes: ['text'], nullable: false },
+      { name: 'purpose', expectedTypes: ['text'], nullable: false },
+      { name: 'destination_email', expectedTypes: ['text'], nullable: false },
+      { name: 'attempts', expectedTypes: ['integer'], nullable: false },
+      { name: 'max_attempts', expectedTypes: ['integer'], nullable: false },
+      { name: 'expires_at', expectedTypes: ['timestamp'], nullable: false },
+      { name: 'consumed_at', expectedTypes: ['timestamp'], nullable: true },
+      { name: 'requested_ip', expectedTypes: ['text'], nullable: true },
+      { name: 'created_at', expectedTypes: ['timestamp'], nullable: true },
+    ],
+    primaryKey: ['id'],
+    foreignKeys: [
+      { column: 'user_id', foreignTable: 'users', foreignColumn: 'id' },
+    ],
+  },
+  {
+    tableName: 'mfa_recovery_grants',
+    columns: [
+      { name: 'id', expectedTypes: ['text'], nullable: false },
+      { name: 'user_id', expectedTypes: ['text'], nullable: false },
+      { name: 'grant_token_hash', expectedTypes: ['text'], nullable: false },
+      { name: 'expires_at', expectedTypes: ['timestamp'], nullable: false },
+      { name: 'consumed_at', expectedTypes: ['timestamp'], nullable: true },
+      { name: 'created_at', expectedTypes: ['timestamp'], nullable: true },
+    ],
+    primaryKey: ['id'],
+    uniqueConstraints: [['grant_token_hash']],
+    foreignKeys: [
+      { column: 'user_id', foreignTable: 'users', foreignColumn: 'id' },
+    ],
+  },
 ];

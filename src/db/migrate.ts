@@ -333,6 +333,13 @@ export const MIGRATION_MANIFESTS: MigrationManifest[] = [
       `);
     },
   },
+  {
+    id: '20261126_012_auth_v2_email_otp',
+    name: 'Authentication V2: Email OTP, Recovery Grants and Active Index Coverage',
+    tables: ALL_33_SCHEMA_TABLES.filter((t) =>
+      ['email_otps', 'mfa_recovery_grants'].includes(t.tableName)
+    ),
+  },
 ];
 
 export const REGISTERED_MIGRATIONS = MIGRATION_MANIFESTS.map((m) => ({ id: m.id, name: m.name }));

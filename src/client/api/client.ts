@@ -7,6 +7,7 @@
  */
 
 import { apiFetch, UserSession } from '../context/AuthContext.js';
+export { apiFetch };
 
 export interface ApiResponse<T = any> {
   data: T;

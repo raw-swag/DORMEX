@@ -1,6 +1,7 @@
 import { DatabaseService } from '../db/index.js';
 import { AuthActor, can } from '../auth/policy.js';
 import { AuthService } from '../auth/service.js';
+import crypto from 'crypto';
 
 export interface CreateAdmissionInput {
   academic_year_code: string;
@@ -158,8 +159,8 @@ export class StudentAdmissionService {
       // 5. Authoritatively integrate into student user & profile accounts (preserving unverified fee / terms)
       const userId = `usr_${collegeId.toLowerCase()}`;
       const profileId = `prof_${collegeId.toLowerCase()}`;
-      const authService = new AuthService(this.db);
-      const defaultPasswordHash = authService.hashPassword('password');
+      // Cryptographically unassigned initial password hash: never predictable 'password' or USN derivation
+      const unassignedPasswordHash = `UNASSIGNED_${crypto.randomBytes(24).toString('hex')}`;
 
       // Ensure user entry exists
       await client.query(
@@ -167,7 +168,7 @@ export class StudentAdmissionService {
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (id) DO UPDATE 
            SET email = EXCLUDED.email, full_name = EXCLUDED.full_name, phone = EXCLUDED.phone`,
-        [userId, collegeId, input.email.trim(), input.full_name.trim(), input.phone.trim(), defaultPasswordHash]
+        [userId, collegeId, input.email.trim(), input.full_name.trim(), input.phone.trim(), unassignedPasswordHash]
       );
 
       // Assign student role if absent
@@ -182,6 +183,32 @@ export class StudentAdmissionService {
 
       // Derive admission batch year (e.g. '2026-2027' -> '2026', '2027-2028' -> '2027')
       const batchYearPart = batchYear.split('-')[0].trim() || batchYear;
+      const numAdmissionYear = parseInt(batchYearPart, 10) || 2026;
+      const academicYear = input.semester ? Math.ceil(input.semester / 2) : 1;
+
+      // Synchronize students table record
+      await client.query(
+        `INSERT INTO students (
+          usn, user_id, full_name, email, phone, admission_year, branch, academic_year, current_semester, gender, account_status, eligibility_status
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'MALE', 'ACTIVE', 'PENDING')
+        ON CONFLICT (usn) DO UPDATE
+          SET full_name = EXCLUDED.full_name,
+              email = EXCLUDED.email,
+              phone = EXCLUDED.phone,
+              academic_year = EXCLUDED.academic_year,
+              current_semester = EXCLUDED.current_semester`,
+        [
+          collegeId,
+          userId,
+          input.full_name.trim(),
+          input.email.trim(),
+          input.phone.trim(),
+          numAdmissionYear,
+          input.department.trim(),
+          academicYear,
+          input.semester || 1,
+        ]
+      );
 
       // Create student_profile with PENDING eligibility, UNPAID fee, and NULL assigned_priority.
       // Official admission priority belongs strictly to student_admissions.official_priority.

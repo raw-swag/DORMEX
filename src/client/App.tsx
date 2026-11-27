@@ -8,6 +8,9 @@ import { AppLayout } from './components/AppLayout.js';
 import { PortalSelectionView } from './components/PortalSelectionView.js';
 import { ChunkLoadErrorBoundary } from './components/ChunkLoadErrorBoundary.js';
 import { MfaStepUpModal } from './components/MfaStepUpModal.js';
+import { CookieNoticeBanner } from './components/CookieNoticeBanner.js';
+import { MandatoryOnboardingView } from './components/MandatoryOnboardingView.js';
+import { apiFetch } from './api/client.js';
 
 // Route-level dynamic code splitting for internal post-login views (excluding PortalSelectionView)
 const FloorPlanEditor = lazy(() => import('./components/FloorPlanEditor.js').then((m) => ({ default: m.FloorPlanEditor })));
@@ -21,11 +24,29 @@ const ExecutiveCommandCentre = lazy(() => import('./components/executive/Executi
 
 export const AppContent: React.FC = () => {
   const { session, isAuthenticated, isLoading, showStepUpModal, onStepUpSuccess, dismissStepUp } = useAuth();
+  const [isOnboardingComplete, setIsOnboardingComplete] = useState<boolean | null>(null);
   const [currentTab, setCurrentTab] = useState<string>(() => {
     if (session?.role === 'STUDENT') return 'student_allocation';
     if (session?.role === 'CHIEF_WARDEN' || session?.role === 'SUPER_ADMIN') return 'executive_command';
     return 'admin_overview';
   });
+
+  // Check mandatory student onboarding status
+  useEffect(() => {
+    if (isAuthenticated && session?.role === 'STUDENT' && session?.profileId) {
+      apiFetch(`/api/students/${session.profileId}/onboarding-status`)
+        .then((res: any) => res.json())
+        .then((data: any) => {
+          setIsOnboardingComplete(data.isComplete === true);
+        })
+        .catch(() => {
+          // If status endpoint error or offline, fail secure: do not assume complete
+          setIsOnboardingComplete(false);
+        });
+    } else {
+      setIsOnboardingComplete(true);
+    }
+  }, [isAuthenticated, session?.role, session?.profileId]);
 
   // Synchronize tab default when authenticated role changes, without conditional Hook execution
   useEffect(() => {
@@ -54,7 +75,19 @@ export const AppContent: React.FC = () => {
       <>
         <NetworkStatusBanner />
         <PortalSelectionView />
+        <CookieNoticeBanner />
         <PWAInstallPrompt />
+      </>
+    );
+  }
+
+  // If student has incomplete mandatory profile, intercept with MandatoryOnboardingView
+  if (session.role === 'STUDENT' && isOnboardingComplete === false) {
+    return (
+      <>
+        <NetworkStatusBanner />
+        <MandatoryOnboardingView onOnboardingCompleted={() => setIsOnboardingComplete(true)} />
+        <CookieNoticeBanner />
       </>
     );
   }
@@ -92,6 +125,7 @@ export const AppContent: React.FC = () => {
           onCancel={dismissStepUp}
         />
       )}
+      <CookieNoticeBanner />
       <PWAInstallPrompt />
     </>
   );

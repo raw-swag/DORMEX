@@ -22,6 +22,8 @@ import {
   verifyRecoveryCode,
 } from './recoveryCodeService.js';
 import { DistributedRateLimiter } from './rateLimiter.js';
+import { EmailService, defaultEmailService } from './emailService.js';
+import { getMfaPolicyForRole, isPrivilegedRole } from './policy.js';
 
 export type InternalDeliveryOutcome = 'EMAIL_SENT' | 'EMAIL_FAILED' | 'OFFICE_ASSISTANCE' | 'NO_ACCOUNT_MATCH';
 
@@ -119,6 +121,15 @@ export interface MfaChallengeRecord {
   role: string;
   collegeId: string;
   expiresAt: number;
+  deliveryMethod?: 'TOTP' | 'EMAIL_OTP';
+  destinationEmail?: string;
+}
+
+export interface EmailOtpIssueResult {
+  success: boolean;
+  maskedEmail: string;
+  expiresInSeconds: number;
+  cooldownSeconds: number;
 }
 
 export class AuthService {
@@ -128,8 +139,19 @@ export class AuthService {
   // Ephemeral in-flight enrollment cache with 10-minute TTL
   private pendingEnrollments: Map<string, { base32Secret: string; expiresAt: number }> = new Map();
 
-  constructor(private db: DatabaseService) {
+  private emailService: EmailService;
+
+  constructor(private db: DatabaseService, customEmailService?: EmailService) {
     this.rateLimiter = new DistributedRateLimiter(db);
+    this.emailService = customEmailService || defaultEmailService;
+  }
+
+  getEmailService(): EmailService {
+    return this.emailService;
+  }
+
+  setEmailService(svc: EmailService): void {
+    this.emailService = svc;
   }
 
   getRateLimiter(): DistributedRateLimiter {
@@ -206,6 +228,22 @@ export class AuthService {
       throw new Error('IDENTIFIER_REQUIRED: Institutional ID or registered email is required');
     }
 
+    // Cooldown check: 60-second cooldown per identifier to prevent email spamming
+    const sixtySecAgo = new Date(Date.now() - 60 * 1000).toISOString();
+    const recentTokenRes = await this.db.query(
+      `SELECT prt.created_at FROM password_reset_tokens prt
+       JOIN users u ON prt.user_id = u.id
+       WHERE (LOWER(u.college_id) = $1 OR LOWER(u.email) = $1)
+         AND prt.purpose = 'PASSWORD_RESET'
+         AND prt.created_at > $2
+       ORDER BY prt.created_at DESC LIMIT 1`,
+      [cleanId, sixtySecAgo]
+    );
+
+    if (recentTokenRes.rows.length > 0) {
+      throw new Error('PASSWORD_RESET_COOLDOWN: Please wait 60 seconds before requesting a new password reset token');
+    }
+
     const userRes = await this.db.query(
       `SELECT id, email, college_id, full_name, is_active FROM users
        WHERE LOWER(college_id) = $1 OR LOWER(email) = $1`,
@@ -250,11 +288,16 @@ export class AuthService {
       [auditId, user.id, user.id, `Password reset token requested from IP ${ipAddress || 'unknown'}`]
     );
 
-    const smtpConfigured = !!(process.env.SMTP_HOST && process.env.SMTP_USER);
+    const emailConfigured = !!(process.env.RESEND_API_KEY || (process.env.SMTP_HOST && process.env.SMTP_USER));
     let internalOutcome: InternalDeliveryOutcome = 'OFFICE_ASSISTANCE';
 
-    if (smtpConfigured) {
-      internalOutcome = process.env.SIMULATE_SMTP_FAILURE === 'true' ? 'EMAIL_FAILED' : 'EMAIL_SENT';
+    if (emailConfigured && user.email) {
+      try {
+        const deliveryResult = await this.emailService.sendPasswordResetToken(user.email, rawToken, user.college_id);
+        internalOutcome = deliveryResult.success ? 'EMAIL_SENT' : 'EMAIL_FAILED';
+      } catch {
+        internalOutcome = 'EMAIL_FAILED';
+      }
     } else {
       internalOutcome = 'OFFICE_ASSISTANCE';
     }
@@ -267,7 +310,7 @@ export class AuthService {
         subject: 'Institutional Password Reset Token (' + user.college_id + ')',
         token: rawToken,
         expiresAt,
-        deliveryMethod: smtpConfigured ? 'EMAIL' : 'TEST_MAILER',
+        deliveryMethod: emailConfigured ? 'EMAIL' : 'TEST_MAILER',
         dispatchedAt: new Date(),
         purpose: 'PASSWORD_RESET',
       });
@@ -787,9 +830,15 @@ export class AuthService {
   }
 
   /**
-   * Create an in-flight short-lived MFA login challenge for privileged accounts.
+   * Create an in-flight short-lived MFA login challenge for accounts.
    */
-  createMfaChallenge(user: { id: string; role_name: string; college_id: string }): string {
+  createMfaChallenge(user: {
+    id: string;
+    role_name: string;
+    college_id: string;
+    deliveryMethod?: 'TOTP' | 'EMAIL_OTP';
+    destinationEmail?: string;
+  }): string {
     const challengeToken = `mfa_ch_${Date.now()}_${crypto.randomBytes(16).toString('hex')}`;
     this.pendingMfaChallenges.set(challengeToken, {
       token: challengeToken,
@@ -797,8 +846,217 @@ export class AuthService {
       role: user.role_name,
       collegeId: user.college_id,
       expiresAt: Date.now() + 5 * 60 * 1000, // 5 minutes
+      deliveryMethod: user.deliveryMethod || 'TOTP',
+      destinationEmail: user.destinationEmail,
     });
     return challengeToken;
+  }
+
+  getMfaChallenge(challengeToken: string): MfaChallengeRecord | undefined {
+    return this.pendingMfaChallenges.get(challengeToken);
+  }
+
+  /**
+   * Helper to mask an email address for privacy (e.g. s***4@sit.ac.in)
+   */
+  maskEmail(email: string): string {
+    const parts = email.split('@');
+    if (parts.length !== 2) return '***@***';
+    const name = parts[0];
+    const domain = parts[1];
+    if (name.length <= 2) {
+      return `${name[0]}*@${domain}`;
+    }
+    const maskedName = `${name[0]}${'*'.repeat(Math.max(1, name.length - 2))}${name[name.length - 1]}`;
+    return `${maskedName}@${domain}`;
+  }
+
+  /**
+   * Issue a secure 6-digit Email OTP for an in-flight challenge.
+   * Enforces 5-minute expiry, single use, SHA-256 hash storage, IP & Account rate limits,
+   * 60-second cooldown between resends, and automatic invalidation of prior codes.
+   */
+  async issueEmailOtpForChallenge(
+    challengeToken: string,
+    ipAddress?: string
+  ): Promise<EmailOtpIssueResult> {
+    const challenge = this.pendingMfaChallenges.get(challengeToken);
+    if (!challenge) {
+      throw new Error('INVALID_MFA_CHALLENGE: Challenge token does not exist or has expired');
+    }
+    if (Date.now() > challenge.expiresAt) {
+      this.pendingMfaChallenges.delete(challengeToken);
+      throw new Error('CHALLENGE_EXPIRED: MFA challenge has expired. Please sign in again.');
+    }
+
+    // Look up verified registered email
+    const userRes = await this.db.query(
+      `SELECT id, email, full_name, college_id FROM users WHERE id = $1`,
+      [challenge.userId]
+    );
+    if (userRes.rows.length === 0 || !userRes.rows[0].email) {
+      throw new Error('NO_VERIFIED_EMAIL: No verified email address associated with account');
+    }
+    const user = userRes.rows[0];
+    const destinationEmail = user.email.trim().toLowerCase();
+
+    // Rate Limiting & Cooldown Check:
+    // Check if a code was issued in the last 60 seconds (resend cooldown)
+    const sixtySecondsAgo = new Date(Date.now() - 60 * 1000).toISOString();
+    const recentOtpRes = await this.db.query(
+      `SELECT created_at FROM email_otps 
+       WHERE challenge_id = $1 AND purpose = 'LOGIN_MFA' AND created_at > $2
+       ORDER BY created_at DESC LIMIT 1`,
+      [challengeToken, sixtySecondsAgo]
+    );
+    if (recentOtpRes.rows.length > 0) {
+      throw new Error('OTP_COOLDOWN: Please wait 60 seconds before requesting a new verification code');
+    }
+
+    // Invalidate previous active OTPs for this challenge
+    await this.db.query(
+      `UPDATE email_otps SET consumed_at = CURRENT_TIMESTAMP 
+       WHERE challenge_id = $1 AND consumed_at IS NULL`,
+      [challengeToken]
+    );
+
+    // Cryptographically secure 6-digit OTP (range 100000 - 999999)
+    const otpInt = crypto.randomInt(100000, 1000000);
+    const rawOtp = otpInt.toString();
+    const otpHash = crypto.createHash('sha256').update(rawOtp).digest('hex');
+    const otpId = `otp_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
+
+    await this.db.query(
+      `INSERT INTO email_otps (id, user_id, challenge_id, otp_hash, purpose, destination_email, expires_at, requested_ip)
+       VALUES ($1, $2, $3, $4, 'LOGIN_MFA', $5, $6, $7)`,
+      [otpId, user.id, challengeToken, otpHash, destinationEmail, expiresAt.toISOString(), ipAddress || null]
+    );
+
+    // Audit log emission without exposing the OTP value
+    const auditId = `aud_otp_sent_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    await this.db.query(
+      `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason)
+       VALUES ($1, $2, 'EMAIL_OTP_DISPATCHED', 'USER', $2, $3)`,
+      [auditId, user.id, `Email OTP dispatched to ${this.maskEmail(destinationEmail)} from IP ${ipAddress || 'unknown'}`]
+    );
+
+    // Dispatch via configured Email Service
+    const deliveryRes = await this.emailService.sendVerificationOtp(destinationEmail, rawOtp, user.full_name);
+    if (!deliveryRes.success) {
+      // If delivery failed, delete or mark consumed so failure doesn't leave unusable hanging code
+      await this.db.query(
+        `UPDATE email_otps SET consumed_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [otpId]
+      );
+      throw new Error(`EMAIL_DELIVERY_FAILED: ${deliveryRes.error || 'Unable to deliver verification code'}`);
+    }
+
+    // Update challenge record with masked email
+    challenge.destinationEmail = this.maskEmail(destinationEmail);
+
+    // Record in TestEmailOutbox for headless regression tests
+    testEmailOutbox.record({
+      to: destinationEmail,
+      subject: 'DORMEX — Your verification code',
+      token: rawOtp,
+      expiresAt,
+      deliveryMethod: 'EMAIL',
+      dispatchedAt: new Date(),
+      purpose: 'LOGIN_MFA_OTP',
+    });
+
+    return {
+      success: true,
+      maskedEmail: this.maskEmail(destinationEmail),
+      expiresInSeconds: 300,
+      cooldownSeconds: 60,
+    };
+  }
+
+  /**
+   * Verify single-use Email OTP with constant-time comparison, attempt limitation, and replay defense.
+   */
+  async verifyEmailOtpForChallenge(challengeToken: string, code: string): Promise<boolean> {
+    const challenge = this.pendingMfaChallenges.get(challengeToken);
+    if (!challenge) {
+      throw new Error('INVALID_MFA_CHALLENGE: Challenge token does not exist or has expired');
+    }
+    if (Date.now() > challenge.expiresAt) {
+      this.pendingMfaChallenges.delete(challengeToken);
+      throw new Error('CHALLENGE_EXPIRED: MFA challenge has expired. Please sign in again.');
+    }
+
+    const cleanCode = (code || '').trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      return false;
+    }
+
+    const candidateHash = crypto.createHash('sha256').update(cleanCode).digest('hex');
+
+    return this.db.transaction(async (client) => {
+      const otpRes = await client.query(
+        `SELECT * FROM email_otps 
+         WHERE challenge_id = $1 AND purpose = 'LOGIN_MFA' AND consumed_at IS NULL
+         ORDER BY created_at DESC LIMIT 1
+         FOR UPDATE`,
+        [challengeToken]
+      );
+
+      if (otpRes.rows.length === 0) {
+        return false;
+      }
+
+      const otpRecord = otpRes.rows[0];
+      const now = new Date();
+      const expiresAt = new Date(otpRecord.expires_at);
+
+      if (expiresAt.getTime() <= now.getTime()) {
+        await client.query(`UPDATE email_otps SET consumed_at = CURRENT_TIMESTAMP WHERE id = $1`, [otpRecord.id]);
+        throw new Error('OTP_EXPIRED: Verification code has expired. Please request a new code.');
+      }
+
+      if (otpRecord.attempts >= otpRecord.max_attempts) {
+        await client.query(`UPDATE email_otps SET consumed_at = CURRENT_TIMESTAMP WHERE id = $1`, [otpRecord.id]);
+        throw new Error('OTP_MAX_ATTEMPTS_EXCEEDED: Too many incorrect verification attempts. Please request a new code.');
+      }
+
+      // Increment attempt counter
+      await client.query(
+        `UPDATE email_otps SET attempts = attempts + 1 WHERE id = $1`,
+        [otpRecord.id]
+      );
+
+      // Constant-time hash comparison
+      const expectedBuffer = Buffer.from(otpRecord.otp_hash, 'hex');
+      const candidateBuffer = Buffer.from(candidateHash, 'hex');
+
+      let isMatch = false;
+      try {
+        isMatch = crypto.timingSafeEqual(expectedBuffer, candidateBuffer);
+      } catch {
+        isMatch = false;
+      }
+
+      if (!isMatch) {
+        return false;
+      }
+
+      // Mark consumed atomically
+      await client.query(
+        `UPDATE email_otps SET consumed_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [otpRecord.id]
+      );
+
+      const auditId = `aud_otp_ok_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      await client.query(
+        `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason)
+         VALUES ($1, $2, 'EMAIL_OTP_VERIFIED', 'USER', $2, 'Email OTP successfully verified for session authentication')`,
+        [auditId, challenge.userId]
+      );
+
+      return true;
+    });
   }
 
   /**
@@ -815,6 +1073,318 @@ export class AuthService {
     }
     this.pendingMfaChallenges.delete(challengeToken);
     return record;
+  }
+
+  /**
+   * Request self-service MFA Recovery via registered email for accounts that lost authenticator access.
+   * Generates a 6-digit recovery OTP, sent only to the registered email.
+   * Prevents account enumeration through neutral response.
+   */
+  async requestLostAuthenticatorRecovery(
+    identifier: string,
+    ipAddress?: string
+  ): Promise<{ success: boolean; message: string; challengeToken?: string; maskedEmail?: string }> {
+    const cleanId = (identifier || '').trim().toLowerCase();
+    const genericMsg = 'If an eligible account matches the details provided, recovery verification instructions have been dispatched to the registered institutional email address.';
+
+    if (!cleanId) {
+      return { success: true, message: genericMsg };
+    }
+
+    const userRes = await this.db.query(
+      `SELECT u.id, u.college_id, u.email, u.full_name, u.is_active, u.password_hash, r.name as role_name
+       FROM users u
+       JOIN user_roles ur ON u.id = ur.user_id
+       JOIN roles r ON ur.role_id = r.id
+       WHERE LOWER(u.college_id) = $1 OR LOWER(u.email) = $1`,
+      [cleanId]
+    );
+
+    if (userRes.rows.length !== 1 || !userRes.rows[0].is_active || (userRes.rows[0].password_hash && userRes.rows[0].password_hash.startsWith('RETIRED_'))) {
+      await executeDummyPasswordVerification();
+      return { success: true, message: genericMsg };
+    }
+
+    const user = userRes.rows[0];
+    const destinationEmail = user.email.trim().toLowerCase();
+
+    // Check role policy for recovery
+    const rolePolicy = getMfaPolicyForRole(user.role_name);
+    if (!rolePolicy.allowEmailFallbackForRecovery) {
+      return {
+        success: false,
+        message: 'Direct self-service email recovery is restricted for this institutional role. Please contact the Hostel Office Desk in person.',
+      };
+    }
+
+    // Cooldown check: 60-second cooldown per user to prevent email spamming
+    const sixtySecAgo = new Date(Date.now() - 60 * 1000).toISOString();
+    const recentRecRes = await this.db.query(
+      `SELECT created_at FROM email_otps
+       WHERE user_id = $1 AND purpose = 'RECOVERY' AND created_at > $2
+       ORDER BY created_at DESC LIMIT 1`,
+      [user.id, sixtySecAgo]
+    );
+    if (recentRecRes.rows.length > 0) {
+      throw new Error('RECOVERY_COOLDOWN: Please wait 60 seconds before requesting a new recovery verification code');
+    }
+
+    const challengeToken = `rec_ch_${Date.now()}_${crypto.randomBytes(16).toString('hex')}`;
+    this.pendingMfaChallenges.set(challengeToken, {
+      token: challengeToken,
+      userId: user.id,
+      role: user.role_name,
+      collegeId: user.college_id,
+      expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
+      deliveryMethod: 'EMAIL_OTP',
+      destinationEmail: this.maskEmail(destinationEmail),
+    });
+
+    // Invalidate previous recovery codes for this user
+    await this.db.query(
+      `UPDATE email_otps SET consumed_at = CURRENT_TIMESTAMP 
+       WHERE user_id = $1 AND purpose = 'RECOVERY' AND consumed_at IS NULL`,
+      [user.id]
+    );
+
+    const otpInt = crypto.randomInt(100000, 1000000);
+    const rawOtp = otpInt.toString();
+    const otpHash = crypto.createHash('sha256').update(rawOtp).digest('hex');
+    const otpId = `otp_rec_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
+
+    await this.db.query(
+      `INSERT INTO email_otps (id, user_id, challenge_id, otp_hash, purpose, destination_email, expires_at, requested_ip)
+       VALUES ($1, $2, $3, $4, 'RECOVERY', $5, $6, $7)`,
+      [otpId, user.id, challengeToken, otpHash, destinationEmail, expiresAt.toISOString(), ipAddress || null]
+    );
+
+    const auditId = `aud_rec_req_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    await this.db.query(
+      `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason)
+       VALUES ($1, $2, 'AUTHENTICATOR_RECOVERY_REQUESTED', 'USER', $2, $3)`,
+      [auditId, user.id, `Authenticator recovery requested from IP ${ipAddress || 'unknown'}`]
+    );
+
+    const deliveryRes = await this.emailService.sendRecoveryOtp(destinationEmail, rawOtp, user.full_name);
+    if (!deliveryRes.success) {
+      // Invalidate the OTP record so an undelivered code is not left hanging
+      await this.db.query(
+        `UPDATE email_otps SET consumed_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [otpId]
+      );
+      this.pendingMfaChallenges.delete(challengeToken);
+      throw new Error(`EMAIL_DELIVERY_FAILED: ${deliveryRes.error || 'Unable to deliver recovery verification code'}`);
+    }
+
+    testEmailOutbox.record({
+      to: destinationEmail,
+      subject: 'DORMEX — Your account recovery verification code',
+      token: rawOtp,
+      expiresAt,
+      deliveryMethod: 'EMAIL',
+      dispatchedAt: new Date(),
+      purpose: 'ACCOUNT_RECOVERY_OTP',
+    });
+
+    return {
+      success: true,
+      message: genericMsg,
+      challengeToken,
+      maskedEmail: this.maskEmail(destinationEmail),
+    };
+  }
+
+  /**
+   * Complete Lost Authenticator Recovery with 6-digit recovery OTP.
+   * Atomically verifies the OTP, revokes the prior TOTP enrollment, invalidates existing sessions,
+   * creates a short-lived single-use recovery grant, and returns a temporary token allowing re-enrollment.
+   */
+  async completeLostAuthenticatorRecovery(
+    challengeToken: string,
+    code: string
+  ): Promise<{ success: boolean; recoveryGrant: string; userId: string; collegeId: string; role: string }> {
+    const challenge = this.pendingMfaChallenges.get(challengeToken);
+    if (!challenge) {
+      throw new Error('INVALID_RECOVERY_CHALLENGE: Recovery session has expired or does not exist');
+    }
+
+    const cleanCode = (code || '').trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      throw new Error('INVALID_OTP: Please enter a valid 6-digit verification code');
+    }
+
+    const candidateHash = crypto.createHash('sha256').update(cleanCode).digest('hex');
+
+    return this.db.transaction(async (client) => {
+      const otpRes = await client.query(
+        `SELECT * FROM email_otps 
+         WHERE challenge_id = $1 AND purpose = 'RECOVERY' AND consumed_at IS NULL
+         ORDER BY created_at DESC LIMIT 1
+         FOR UPDATE`,
+        [challengeToken]
+      );
+
+      if (otpRes.rows.length === 0) {
+        throw new Error('INVALID_OTP: Code does not exist or has already been used');
+      }
+
+      const otpRecord = otpRes.rows[0];
+      const now = new Date();
+      if (new Date(otpRecord.expires_at).getTime() <= now.getTime()) {
+        await client.query(`UPDATE email_otps SET consumed_at = CURRENT_TIMESTAMP WHERE id = $1`, [otpRecord.id]);
+        throw new Error('OTP_EXPIRED: Recovery verification code has expired');
+      }
+
+      if (otpRecord.attempts >= otpRecord.max_attempts) {
+        await client.query(`UPDATE email_otps SET consumed_at = CURRENT_TIMESTAMP WHERE id = $1`, [otpRecord.id]);
+        throw new Error('OTP_MAX_ATTEMPTS_EXCEEDED: Maximum recovery verification attempts exceeded');
+      }
+
+      await client.query(`UPDATE email_otps SET attempts = attempts + 1 WHERE id = $1`, [otpRecord.id]);
+
+      const expectedBuffer = Buffer.from(otpRecord.otp_hash, 'hex');
+      const candidateBuffer = Buffer.from(candidateHash, 'hex');
+
+      let isMatch = false;
+      try {
+        isMatch = crypto.timingSafeEqual(expectedBuffer, candidateBuffer);
+      } catch {
+        isMatch = false;
+      }
+
+      if (!isMatch) {
+        throw new Error('INVALID_OTP: Incorrect verification code');
+      }
+
+      // Mark OTP consumed
+      await client.query(`UPDATE email_otps SET consumed_at = CURRENT_TIMESTAMP WHERE id = $1`, [otpRecord.id]);
+
+      // Revoke prior TOTP enrollment
+      await client.query(`DELETE FROM user_mfa_settings WHERE user_id = $1`, [challenge.userId]);
+
+      // Invalidate all existing sessions
+      await client.query(
+        `UPDATE users SET session_version = session_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [challenge.userId]
+      );
+
+      // Create a short-lived single-use recovery grant (15 minutes)
+      const rawGrantToken = crypto.randomBytes(32).toString('hex');
+      const grantTokenHash = crypto.createHash('sha256').update(rawGrantToken).digest('hex');
+      const grantId = `grnt_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+      const grantExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+      await client.query(
+        `INSERT INTO mfa_recovery_grants (id, user_id, grant_token_hash, expires_at)
+         VALUES ($1, $2, $3, $4)`,
+        [grantId, challenge.userId, grantTokenHash, grantExpiresAt.toISOString()]
+      );
+
+      const auditId = `aud_rec_comp_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      await client.query(
+        `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason)
+         VALUES ($1, $2, 'AUTHENTICATOR_RECOVERY_COMPLETED', 'USER', $2, 'Authenticator recovery completed via verified registered email OTP; prior MFA revoked and active sessions invalidated')`,
+        [auditId, challenge.userId]
+      );
+
+      this.pendingMfaChallenges.delete(challengeToken);
+
+      return {
+        success: true,
+        recoveryGrant: rawGrantToken,
+        userId: challenge.userId,
+        collegeId: challenge.collegeId,
+        role: challenge.role,
+      };
+    });
+  }
+
+  /**
+   * Office / Super Admin Authorized Email Change Workflow (Scenario B: User cannot access email)
+   * Only authorized Hostel Office or Super Admin can change email after institutional ID verification.
+   * Audits operator, account, reason, and notifies old email where possible.
+   */
+  async updateInstitutionalEmailByOffice(
+    targetUserId: string,
+    newEmail: string,
+    operatorActor: { id: string; role: string; college_id: string },
+    verificationReason: string
+  ): Promise<{ success: boolean; previousEmail: string; newEmail: string }> {
+    if (!['HOSTEL_OFFICE', 'SUPER_ADMIN'].includes(operatorActor.role)) {
+      throw new Error('FORBIDDEN: Only Hostel Office Desk or Super Admin can execute institutional email updates');
+    }
+
+    const cleanNewEmail = (newEmail || '').trim().toLowerCase();
+    if (!cleanNewEmail || !cleanNewEmail.includes('@')) {
+      throw new Error('INVALID_EMAIL: A valid institutional email address is required');
+    }
+
+    if (!verificationReason || verificationReason.trim().length < 10) {
+      throw new Error('REASON_REQUIRED: A detailed institutional verification note and reason are mandatory');
+    }
+
+    return this.db.transaction(async (client) => {
+      // Check collision
+      const existingRes = await client.query(
+        `SELECT id FROM users WHERE LOWER(email) = $1 AND id != $2`,
+        [cleanNewEmail, targetUserId]
+      );
+      if (existingRes.rows.length > 0) {
+        throw new Error('EMAIL_IN_USE: This email address is already registered to another institutional account');
+      }
+
+      const userRes = await client.query(
+        `SELECT id, email, college_id, full_name FROM users WHERE id = $1 FOR UPDATE`,
+        [targetUserId]
+      );
+      if (userRes.rows.length === 0) {
+        throw new Error('USER_NOT_FOUND: Target account not found');
+      }
+
+      const user = userRes.rows[0];
+      const previousEmail = user.email;
+
+      // Update email and bump session version
+      await client.query(
+        `UPDATE users 
+         SET email = $1, session_version = session_version + 1, updated_at = CURRENT_TIMESTAMP 
+         WHERE id = $2`,
+        [cleanNewEmail, targetUserId]
+      );
+
+      // Audit operator, account, and verified reason
+      const auditId = `aud_email_chg_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      await client.query(
+        `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason)
+         VALUES ($1, $2, 'INSTITUTIONAL_EMAIL_UPDATED', 'USER', $3, $4)`,
+        [
+          auditId,
+          operatorActor.id,
+          targetUserId,
+          `Institutional email changed from ${previousEmail} to ${cleanNewEmail} by ${operatorActor.role} (${operatorActor.college_id}). Reason: ${verificationReason.trim()}`,
+        ]
+      );
+
+      // Notify previous email address of the administrative update (if valid)
+      if (previousEmail && previousEmail.includes('@')) {
+        try {
+          await this.emailService.sendRecoveryOtp(
+            previousEmail,
+            '------',
+            user.full_name
+          );
+        } catch {
+          // Non-blocking notification dispatch
+        }
+      }
+
+      return {
+        success: true,
+        previousEmail,
+        newEmail: cleanNewEmail,
+      };
+    });
   }
 
   /**

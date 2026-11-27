@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Authentication V2 & Resend Transactional Email Infrastructure**:
+  - **Resend API Transactional Email Service (`src/auth/emailService.ts`)**: Built production transactional email transport for single-use password reset tokens, login email OTP verification, authenticator recovery tokens, and institutional notifications via official Resend HTTPS API (`https://api.resend.com/emails`) with RFC 5322 compliant headers, sender validation (`DORMEX Security <noreply@...>` or custom verified domain), HTML templates, test mailer fallback, and robust timeout/retry handling.
+  - **Hardened Email OTP & Password Recovery Engine (`src/auth/service.ts`)**:
+    - Implemented `issueEmailOtpForChallenge` and `verifyEmailOtpForChallenge` supporting student login MFA via registered email OTPs.
+    - Implemented `issueRecoveryOtpForChallenge` and `completeRecoveryWithEmailOtp` for self-service authenticator recovery, revoking stale MFA enrollments, rotating session versions, and issuing single-use 15-minute recovery re-enrollment grants.
+    - Added mandatory rate limiting, 60-second dispatch cooldowns, 5-minute expirations, maximum verification attempt locking (3 attempts), and cryptographic constant-time token comparison (`crypto.timingSafeEqual`).
+    - Implemented office desk email update capability (`updateInstitutionalEmailByOffice`) allowing authorized hostel office staff or super administrators to update student registered email addresses with mandatory institutional audit reasoning.
+  - **Institutional Student Identity & Mandatory Onboarding V2**:
+    - **Relational Schema Migrations (`061_auth_v2_email_otp.sql`, `062_student_identity_and_onboarding.sql`)**: Created `email_otps`, `user_recovery_grants`, `student_usn_aliases`, and enriched `students` with `onboarding_status` and historical alias tracking.
+    - **Institutional USN Validation & Department Resolution (`src/student/studentModel.ts`, `src/student/institutionalStudentService.ts`)**: Formalized regular (`1SI`) and lateral-entry/polytechnic (`4SI`) USN parsing, strict department code lookups (`SIT_DEPARTMENT_MAP`), automated institutional email derivation (`<usn>@sit.ac.in`), and historical alias preservation when students transition from polytechnic to degree USNs.
+    - **Mandatory Student Onboarding Flow (`MandatoryOnboardingView.tsx`, `src/allocation/engine.ts`)**: Enforced server-authoritative requirement that students must complete their resident profile and emergency contact onboarding before entering allocation queues.
+    - **Frontend Recovery & Cookie Notice Components**: Added `CookieNoticeBanner.tsx` and updated `PortalSelectionView.tsx` with email recovery options and forgot-password flows.
+  - **Comprehensive Automated Test Coverage**:
+    - `tests/resend_transactional_email.test.ts` (10 tests passing): Verifies Resend API bearer auth, headers, payload structure, network timeout handling, and end-to-end forgot-password and login OTP lifecycle.
+    - `tests/auth_v2_hardened_lifecycle.test.ts` (18 tests passing): Verifies email OTP dispatch, cooldowns, invalidation on resend, replay protection, attempt limits, TOTP enrollment, lost authenticator recovery, session invalidation, and office email updates.
+    - `tests/student_identity_onboarding.test.ts` (13 tests passing): Verifies USN normalization, 1SI/4SI parsing, alias tracking, profile completion guards, and allocation queue blocking.
+
+
 ### Fixed
 - **Backend Allotment Functionality & Turn Lifecycle**:
   - **Dev Environment Privileged MFA Token Handling (`buildApp`)**: Updated `src/app.ts` to grant valid MFA claims for privileged institutional accounts in local and development environments (`NODE_ENV !== 'production'`), resolving `FORBIDDEN: MFA_STEPUP_REQUIRED` barriers during manual admin cycle activation without compromising strict production step-up enforcement.

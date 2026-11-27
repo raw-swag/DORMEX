@@ -291,7 +291,7 @@ export class AllocationEngineService {
       // 2. Authoritative check on student eligibility
       const stuRes = await client.query(
         `SELECT sp.id, sp.academic_year, sp.quota_category, sp.eligibility_status, sp.assigned_priority,
-                sp.gender, sp.department, sp.college_id, sp.user_id,
+                sp.gender, sp.department, sp.college_id, sp.user_id, sp.profile_submitted, sp.profile_status,
                 st.usn as student_usn, st.branch, st.admission_year, st.account_status,
                 syp.assigned_priority as yearwise_priority, syp.building_id as priority_building_id
          FROM student_profiles sp
@@ -321,6 +321,11 @@ export class AllocationEngineService {
 
       if (student.eligibility_status !== 'ELIGIBLE') {
         throw new Error(`INELIGIBLE: Student eligibility status is ${student.eligibility_status}`);
+      }
+
+      // Mandatory Institutional Profile Check: Incomplete profiles cannot enter allocation
+      if (student.profile_submitted === false || student.profile_status === 'INCOMPLETE') {
+        throw new Error('PROFILE_INCOMPLETE: Mandatory resident profile completion is required before entering allocation');
       }
 
       // 2b. Mandatory terms acknowledgement check (Section 5)

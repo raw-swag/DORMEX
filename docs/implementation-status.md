@@ -22,6 +22,11 @@ Repository Status: Active Development (Modular Monolith)
 10. **Cycle configuration**: Frozen and immutable once state transitions to `READY`. Rule modifications necessitate a new cycle configuration version.
 
 ## 3. Implementation Phases
+- [x] **Authentication V2, Resend Transactional Email & Institutional Student Identity**:
+  - **Resend API Integration & Transactional Mailer (`src/auth/emailService.ts`)**: Integrated Resend API for delivering single-use 15-minute password reset links, 6-digit login email OTPs, authenticator recovery tokens, and office update notifications with robust timeout and fallback handling.
+  - **Hardened Email OTP & Authenticator Recovery Engine (`src/auth/service.ts`)**: Created challenge-based verification lifecycle, 60-second dispatch cooldowns, 5-minute expiration windows, max attempt lockout (3 attempts), constant-time SHA-256 token verification, session version rotation upon password resets and recovery, and office desk email updates with audit reasons.
+  - **Institutional USN Validation & Mandatory Onboarding V2 (`src/student/*`, `src/db/migrations/061_auth_v2_email_otp.sql`, `062_student_identity_and_onboarding.sql`)**: Implemented strict validation for regular `1SI` and lateral `4SI` USNs, automatic institutional email generation (`<usn>@sit.ac.in`), historical USN alias tracking, and server-authoritative mandatory resident onboarding completion guards preventing unverified accounts from entering allocation queues.
+  - **Automated Verification**: Complete suite passing with 100% pass rate across `tests/resend_transactional_email.test.ts` (10 tests), `tests/auth_v2_hardened_lifecycle.test.ts` (18 tests), and `tests/student_identity_onboarding.test.ts` (13 tests). TypeScript 0 errors, clean server build, and clean client build.
 - [x] **Backend Allotment Functionality Hardening & Multi-Pool Isolation**:
   - **Dev Environment Privileged MFA Elevation**: Updated token generation in `src/app.ts` to allow local and development admin actions (e.g. cycle start/stop) without MFA step-up blocks while retaining strict production step-up rules.
   - **Seed Profile Conflict Synchronization**: Updated `src/db/seed.ts` upsert to maintain `academic_year` and `quota_category` synchrony on re-seed, ensuring demo students map cleanly to active pilot pools.
