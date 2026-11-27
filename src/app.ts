@@ -558,7 +558,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         Boolean((database as any)?.isInMemory);
 
       // Strict Role-Based MFA trigger:
-      // 1. All administrative roles mandate a second-factor (TOTP or Email OTP).
+      // 1. All administrative roles mandate a second-factor (Email OTP by policy).
       // 2. In testing/debug, explicit headers ('x-test-email-otp') can request it for test suites.
       // 3. STUDENT accounts must NEVER trigger login OTP or TOTP challenges.
       const shouldTriggerMfa =
@@ -570,7 +570,22 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         ) || (req.headers['x-test-email-otp'] === 'true');
 
       if (shouldTriggerMfa) {
-        if (isEnrolled) {
+        // Controlled transition to Email-OTP:
+        // By default, for administrative accounts with EMAIL_OTP_ONLY policy, Email OTP is used.
+        // However, if the account is enrolled in TOTP and either:
+        // a) the environment allows/honors admin TOTP (DORMEX_ALLOW_ADMIN_TOTP=true),
+        // b) the role policy permits or mandates TOTP (e.g. MANDATORY_TOTP, TOTP_OR_EMAIL_OTP),
+        // c) the request has x-require-mfa=true (test harness request for TOTP),
+        // then honor the enrolled TOTP.
+        const preferTotp = (
+          process.env.DORMEX_ALLOW_ADMIN_TOTP === 'true' ||
+          roleMfaConfig.policy === 'TOTP_OR_EMAIL_OTP' ||
+          roleMfaConfig.policy === 'MANDATORY_TOTP' ||
+          req.headers['x-require-mfa'] === 'true'
+        );
+        const shouldHonorTotp = isEnrolled && preferTotp;
+
+        if (shouldHonorTotp) {
           // Method 1: TOTP verification
           const challengeToken = authService.createMfaChallenge({
             id: user.id,
@@ -603,8 +618,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
           });
         }
 
-        // Method 2: TOTP is not enrolled
-        // If the role strictly mandates TOTP (privileged role) and user is not enrolled, issue enrollment requirement
+        // Method 2: TOTP enrollment if strictly mandated by role policy
         if (roleMfaConfig.policy === 'MANDATORY_TOTP') {
           const enrollmentChallengeToken = app.jwt.sign(
             {
@@ -629,7 +643,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
           });
         }
 
-        // Email OTP for accounts without enrolled TOTP
+        // Email OTP for administrative accounts and un-enrolled accounts
         const challengeToken = authService.createMfaChallenge({
           id: user.id,
           role_name: userRoleName,

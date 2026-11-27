@@ -192,31 +192,51 @@ describe('DORMEX Authentication V2 — Complete Test Suite', () => {
     });
 
     it('6. Privileged Super Admin without TOTP receives TOTP_ENROLLMENT mandate', async () => {
-      const res = await request(app.server)
-        .post('/api/auth/login')
-        .set('x-require-mfa', 'true')
-        .send({
-          identifier: 'SAD999',
-          password: 'TestPassword@123',
-        });
+      const prevEnv = process.env.DORMEX_MANDATORY_TOTP_SUPER_ADMIN;
+      process.env.DORMEX_MANDATORY_TOTP_SUPER_ADMIN = 'true';
+      try {
+        const res = await request(app.server)
+          .post('/api/auth/login')
+          .set('x-require-mfa', 'true')
+          .send({
+            identifier: 'SAD999',
+            password: 'TestPassword@123',
+          });
 
-      expect(res.status).toBe(200);
-      expect(res.body.mfaRequired).toBe(true);
-      expect(res.body.mfaEnrolled).toBe(false);
-      expect(res.body.mfaMethod).toBe('TOTP_ENROLLMENT');
+        expect(res.status).toBe(200);
+        expect(res.body.mfaRequired).toBe(true);
+        expect(res.body.mfaEnrolled).toBe(false);
+        expect(res.body.mfaMethod).toBe('TOTP_ENROLLMENT');
+      } finally {
+        if (prevEnv !== undefined) {
+          process.env.DORMEX_MANDATORY_TOTP_SUPER_ADMIN = prevEnv;
+        } else {
+          delete process.env.DORMEX_MANDATORY_TOTP_SUPER_ADMIN;
+        }
+      }
     });
   });
 
   describe('Phase 3: TOTP Enrollment & Verification', () => {
     it('7. Enrolls TOTP with confirmation code and generates 8 recovery codes', async () => {
-      // Login as admin to get enrollment challenge
-      const loginRes = await request(app.server)
-        .post('/api/auth/login')
-        .set('x-require-mfa', 'true')
-        .send({
-          identifier: 'SAD999',
-          password: 'TestPassword@123',
-        });
+      const prevEnv = process.env.DORMEX_MANDATORY_TOTP_SUPER_ADMIN;
+      process.env.DORMEX_MANDATORY_TOTP_SUPER_ADMIN = 'true';
+      let loginRes: any;
+      try {
+        loginRes = await request(app.server)
+          .post('/api/auth/login')
+          .set('x-require-mfa', 'true')
+          .send({
+            identifier: 'SAD999',
+            password: 'TestPassword@123',
+          });
+      } finally {
+        if (prevEnv !== undefined) {
+          process.env.DORMEX_MANDATORY_TOTP_SUPER_ADMIN = prevEnv;
+        } else {
+          delete process.env.DORMEX_MANDATORY_TOTP_SUPER_ADMIN;
+        }
+      }
 
       const challengeToken = loginRes.body.challengeToken;
 

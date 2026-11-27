@@ -131,11 +131,11 @@ export const MfaChallengeModal: React.FC<MfaChallengeModalProps> = ({
           </div>
           <div>
             <h3 id="mfa-challenge-title" className="text-base font-bold text-[#203653] dark:text-[#F1F5F9]">
-              {isEmailOtp ? 'Verify Your Institutional Email' : 'Two-Factor Authentication'}
+              {isEmailOtp ? 'Verify your administrative login' : 'Two-Factor Authentication'}
             </h3>
             <p className="text-xs text-[#627084] dark:text-[#91A4BA] mt-0.5">
               {isEmailOtp
-                ? `Enter the 6-digit code dispatched to ${maskedEmail || 'your registered institutional email'}.`
+                ? `We sent a six-digit verification code to ${maskedEmail || 'your registered email address'}.`
                 : 'Enter the 6-digit code from your authenticator app (Google Authenticator, Microsoft Authenticator, or Aegis).'}
             </p>
           </div>
@@ -167,7 +167,7 @@ export const MfaChallengeModal: React.FC<MfaChallengeModalProps> = ({
               htmlFor="mfa-code-input"
               className="text-xs font-semibold text-[#203653] dark:text-[#F1F5F9] block mb-1.5"
             >
-              6-Digit {isEmailOtp ? 'Email OTP' : 'Authenticator Code'}
+              Six-Digit {isEmailOtp ? 'Verification Code' : 'Authenticator Code'}
             </label>
             <div className="relative">
               <input
@@ -194,7 +194,7 @@ export const MfaChallengeModal: React.FC<MfaChallengeModalProps> = ({
               </div>
             </div>
             <p className="text-[11px] text-[#627084] dark:text-[#91A4BA] mt-1.5 text-center">
-              {isEmailOtp ? 'Expires in 5 minutes. Check your inbox and spam folder.' : 'Codes rotate automatically every 30 seconds.'}
+              {isEmailOtp ? 'Code expires in 5 minutes. Check your inbox and spam folder.' : 'Codes rotate automatically every 30 seconds.'}
             </p>
           </div>
 
@@ -225,7 +225,7 @@ export const MfaChallengeModal: React.FC<MfaChallengeModalProps> = ({
               </>
             ) : (
               <>
-                <span>Complete Institutional Sign In</span>
+                <span>Verify and Sign In</span>
                 <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
               </>
             )}
@@ -234,14 +234,16 @@ export const MfaChallengeModal: React.FC<MfaChallengeModalProps> = ({
 
         <div className="pt-2 border-t border-[#E2E6E8] dark:border-[#293B52] flex items-center justify-between">
           <div className="flex flex-col gap-1">
-            <button
-              type="button"
-              onClick={onFallbackRecovery}
-              className="text-xs text-[#016A62] dark:text-[#63D6C6] hover:underline font-semibold flex items-center gap-1 focus:outline-none"
-            >
-              <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Use single-use emergency recovery code</span>
-            </button>
+            {!isEmailOtp && (
+              <button
+                type="button"
+                onClick={onFallbackRecovery}
+                className="text-xs text-[#016A62] dark:text-[#63D6C6] hover:underline font-semibold flex items-center gap-1 focus:outline-none"
+              >
+                <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Use single-use emergency recovery code</span>
+              </button>
+            )}
             {onRequestLostAuthenticator && !isEmailOtp && (
               <button
                 type="button"

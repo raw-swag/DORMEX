@@ -501,34 +501,33 @@ export interface RoleMfaConfig {
 
 export const ROLE_MFA_POLICIES: Record<SystemRole, RoleMfaConfig> = {
   SUPER_ADMIN: {
-    policy: 'MANDATORY_TOTP',
-    allowEmailFallbackForRecovery: true, // Requires audited recovery flow with mandatory TOTP re-enrollment
+    // If explicitly set to mandatory TOTP in config/env, require TOTP enrollment; default to EMAIL_OTP_ONLY
+    policy: process.env.DORMEX_MANDATORY_TOTP_SUPER_ADMIN === 'true' ? 'MANDATORY_TOTP' : 'EMAIL_OTP_ONLY',
+    allowEmailFallbackForRecovery: true,
     requiresStepUp: true,
   },
   CHIEF_WARDEN: {
-    policy: 'MANDATORY_TOTP',
+    policy: 'EMAIL_OTP_ONLY',
     allowEmailFallbackForRecovery: true,
     requiresStepUp: true,
   },
   WARDEN: {
-    policy: 'MANDATORY_TOTP',
+    policy: 'EMAIL_OTP_ONLY',
     allowEmailFallbackForRecovery: true,
     requiresStepUp: true,
   },
   DEPUTY_WARDEN: {
-    policy: 'MANDATORY_TOTP',
+    policy: 'EMAIL_OTP_ONLY',
     allowEmailFallbackForRecovery: true,
     requiresStepUp: true,
   },
   HOSTEL_OFFICE: {
-    // Administrative role: Mandatory second-factor (TOTP or Email OTP)
-    policy: process.env.DORMEX_MANDATORY_TOTP_OFFICE === 'true' ? 'MANDATORY_TOTP' : 'TOTP_OR_EMAIL_OTP',
+    policy: 'EMAIL_OTP_ONLY',
     allowEmailFallbackForRecovery: true,
-    requiresStepUp: process.env.DORMEX_MANDATORY_TOTP_OFFICE === 'true',
+    requiresStepUp: false,
   },
   PROCTOR: {
-    // Administrative role: Mandatory second-factor (TOTP or Email OTP)
-    policy: 'TOTP_OR_EMAIL_OTP',
+    policy: 'EMAIL_OTP_ONLY',
     allowEmailFallbackForRecovery: true,
     requiresStepUp: false,
   },
@@ -541,6 +540,13 @@ export const ROLE_MFA_POLICIES: Record<SystemRole, RoleMfaConfig> = {
 };
 
 export function getMfaPolicyForRole(role: string): RoleMfaConfig {
+  if (role === 'SUPER_ADMIN') {
+    return {
+      policy: process.env.DORMEX_MANDATORY_TOTP_SUPER_ADMIN === 'true' ? 'MANDATORY_TOTP' : 'EMAIL_OTP_ONLY',
+      allowEmailFallbackForRecovery: true,
+      requiresStepUp: true,
+    };
+  }
   if (role in ROLE_MFA_POLICIES) {
     return ROLE_MFA_POLICIES[role as SystemRole];
   }

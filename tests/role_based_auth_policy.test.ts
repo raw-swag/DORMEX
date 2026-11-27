@@ -297,51 +297,56 @@ describe('DORMEX Role-Based Authentication Policy Suite: Student Password-Only &
     });
 
     it('honors existing TOTP enrollment for administrators and students who enrolled', async () => {
-      // Enroll TOTP for Warden using encryptAesGcm and user_mfa_settings table
-      const { generateTotpSecret, getCurrentTimestep } = await import('../src/auth/totpService.js');
-      const { encryptAesGcm } = await import('../src/auth/cryptoUtils.js');
-      const { base32Secret } = generateTotpSecret();
-      const encrypted = encryptAesGcm(base32Secret, 1);
+      process.env.DORMEX_ALLOW_ADMIN_TOTP = 'true';
+      try {
+        // Enroll TOTP for Warden using encryptAesGcm and user_mfa_settings table
+        const { generateTotpSecret, getCurrentTimestep } = await import('../src/auth/totpService.js');
+        const { encryptAesGcm } = await import('../src/auth/cryptoUtils.js');
+        const { base32Secret } = generateTotpSecret();
+        const encrypted = encryptAesGcm(base32Secret, 1);
 
-      await db.query(`
-        INSERT INTO user_mfa_settings (
-          id, user_id, encrypted_secret, secret_iv, secret_tag, key_version,
-          is_enabled, enrolled_at, last_verified_step, recovery_code_hashes
-        ) VALUES (
-          'mfa_test_warden', 'usr_test_warden', $1, $2, $3, $4,
-          TRUE, CURRENT_TIMESTAMP, 0, ARRAY[]::text[]
-        )
-        ON CONFLICT (user_id) DO UPDATE SET
-          encrypted_secret = EXCLUDED.encrypted_secret,
-          secret_iv = EXCLUDED.secret_iv,
-          secret_tag = EXCLUDED.secret_tag,
-          is_enabled = TRUE
-      `, [encrypted.ciphertext, encrypted.iv, encrypted.tag, encrypted.keyVersion]);
+        await db.query(`
+          INSERT INTO user_mfa_settings (
+            id, user_id, encrypted_secret, secret_iv, secret_tag, key_version,
+            is_enabled, enrolled_at, last_verified_step, recovery_code_hashes
+          ) VALUES (
+            'mfa_test_warden', 'usr_test_warden', $1, $2, $3, $4,
+            TRUE, CURRENT_TIMESTAMP, 0, ARRAY[]::text[]
+          )
+          ON CONFLICT (user_id) DO UPDATE SET
+            encrypted_secret = EXCLUDED.encrypted_secret,
+            secret_iv = EXCLUDED.secret_iv,
+            secret_tag = EXCLUDED.secret_tag,
+            is_enabled = TRUE
+        `, [encrypted.ciphertext, encrypted.iv, encrypted.tag, encrypted.keyVersion]);
 
-      const loginRes = await request(app.server)
-        .post('/api/auth/login')
-        .send({
-          identifier: 'WRD001',
-          password: 'SecurePassword@2026',
-        });
+        const loginRes = await request(app.server)
+          .post('/api/auth/login')
+          .send({
+            identifier: 'WRD001',
+            password: 'SecurePassword@2026',
+          });
 
-      expect(loginRes.status).toBe(200);
-      expect(loginRes.body.mfaRequired).toBe(true);
-      expect(loginRes.body.mfaEnrolled).toBe(true);
-      expect(loginRes.body.mfaMethod).toBe('TOTP');
+        expect(loginRes.status).toBe(200);
+        expect(loginRes.body.mfaRequired).toBe(true);
+        expect(loginRes.body.mfaEnrolled).toBe(true);
+        expect(loginRes.body.mfaMethod).toBe('TOTP');
 
-      // Verify with TOTP code
-      const currentCode = computeTotpCode(base32Secret, getCurrentTimestep());
-      const verifyRes = await request(app.server)
-        .post('/api/auth/mfa/verify')
-        .send({
-          challengeToken: loginRes.body.challengeToken,
-          code: currentCode,
-        });
+        // Verify with TOTP code
+        const currentCode = computeTotpCode(base32Secret, getCurrentTimestep());
+        const verifyRes = await request(app.server)
+          .post('/api/auth/mfa/verify')
+          .send({
+            challengeToken: loginRes.body.challengeToken,
+            code: currentCode,
+          });
 
-      expect(verifyRes.status).toBe(200);
-      expect(verifyRes.body.session.role).toBe('WARDEN');
-      expect(verifyRes.body.session.mfaLevel).toBe('TOTP');
+        expect(verifyRes.status).toBe(200);
+        expect(verifyRes.body.session.role).toBe('WARDEN');
+        expect(verifyRes.body.session.mfaLevel).toBe('TOTP');
+      } finally {
+        delete process.env.DORMEX_ALLOW_ADMIN_TOTP;
+      }
     });
   });
 
