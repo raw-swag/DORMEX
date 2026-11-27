@@ -270,7 +270,7 @@ export const PortalSelectionView: React.FC = () => {
                 </div>
                 <div>
                   <div className="text-xs font-bold text-[#203653] dark:text-[#F1F5F9]">Authoritative Administration &amp; MFA</div>
-                  <div className="text-[11px] text-[#627084] dark:text-[#91A4BA]">RFC 6238 TOTP two-factor security for privileged hostel wardens</div>
+                  <div className="text-[11px] text-[#627084] dark:text-[#91A4BA]">Mandatory 6-digit email OTP verification for institutional administrative staff</div>
                 </div>
               </div>
             </div>
@@ -394,8 +394,8 @@ export const PortalSelectionView: React.FC = () => {
                   {selectedPortal === 'STUDENT'
                     ? 'Enter your Student USN (e.g., 1SI25CS001) or college email and password.'
                     : selectedPortal === 'ADMIN'
-                    ? 'Enter your Staff ID (e.g., ADM001, WRD001) or email and password. Privileged roles require TOTP MFA.'
-                    : 'Enter your Admissions desk ID (e.g., OFF001) or official office email and password.'}
+                    ? 'Enter your Staff ID (e.g., ADM001, WRD001) or email and password. Administrative roles require email OTP verification.'
+                    : 'Enter your Admissions desk ID (e.g., OFF001) or official office email and password. Office roles require email OTP verification.'}
                 </p>
               </div>
 
