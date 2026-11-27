@@ -22,6 +22,12 @@ Repository Status: Active Development (Modular Monolith)
 10. **Cycle configuration**: Frozen and immutable once state transitions to `READY`. Rule modifications necessitate a new cycle configuration version.
 
 ## 3. Implementation Phases
+- [x] **Role-Based Authentication Policy, Staging Runbooks & Stabilization**:
+  - **Student Password-Only Policy**: Server-authoritative exclusion of `STUDENT` accounts from ordinary login OTP challenges, preserving mandatory OTP for password recovery.
+  - **Mandatory Admin Second Factor**: All 6 institutional administrative roles strictly mandate TOTP or Email OTP verification prior to session issuance.
+  - **Database Authoritativeness**: Authentication and MFA enforcement use PostgreSQL role resolution directly, preventing client-side portal parameter spoofing.
+  - **Schema & Test Synchronization**: Added `profile_status` column in `student_profiles` schema and seed, synchronizing waiting room test fixtures.
+  - **Operational Documentation & Runbooks**: Added pilot runbooks (`docs/pilot/`), staging deployment configurations (`docs/staging/`), security policies (`docs/security/`), and stabilization audits (`docs/quality/`).
 - [x] **Authentication V2, Resend Transactional Email & Institutional Student Identity**:
   - **Resend API Integration & Transactional Mailer (`src/auth/emailService.ts`)**: Integrated Resend API for delivering single-use 15-minute password reset links, 6-digit login email OTPs, authenticator recovery tokens, and office update notifications with robust timeout and fallback handling.
   - **Hardened Email OTP & Authenticator Recovery Engine (`src/auth/service.ts`)**: Created challenge-based verification lifecycle, 60-second dispatch cooldowns, 5-minute expiration windows, max attempt lockout (3 attempts), constant-time SHA-256 token verification, session version rotation upon password resets and recovery, and office desk email updates with audit reasons.

@@ -10,7 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Authentication V2 & Resend Transactional Email Infrastructure**:
+- **Role-Based Authentication Policy & Mandatory Admin Second Factor**:
+  - **Student Password-Only Policy (`src/app.ts`, `src/auth/policy.ts`)**: Enforced server-authoritative institutional rule that `STUDENT` accounts authenticate strictly via USN/email and account password, with zero email OTP or login challenges, even if legacy TOTP records existed in `user_mfa_settings`.
+  - **Mandatory Admin Second Factor (`src/auth/policy.ts`)**: Enforced mandatory second-factor verification (TOTP or Email OTP challenge) for all 6 administrative roles: `SUPER_ADMIN`, `CHIEF_WARDEN`, `WARDEN`, `DEPUTY_WARDEN`, `HOSTEL_OFFICE`, and `PROCTOR`.
+  - **Adversarial Test Suite (`tests/role_based_auth_policy.test.ts`)**: Authored 18 tests covering student password-only login, admin mandatory OTP challenges, portal parameter spoofing resistance, replay/expiration protection, and fail-closed behavior on email delivery outage.
+- **Pilot & Staging Operations Runbooks & Security Documentation**:
+  - **Pilot Runbooks (`docs/pilot/`)**: Added operational signoff, Phase 2 readiness report, blockers log, pilot day checklist, operations runbook, staff responsibility matrix, and student onboarding guide.
+  - **Security & Quality Audits (`docs/security/`, `docs/quality/`)**: Added authentication policy specification, cookie & session policy, email delivery setup guide, role-based auth final adversarial review, production login 503 investigation, and full application stabilization report.
+  - **Staging Infrastructure Runbooks (`docs/staging/`)**: Documented environment isolation audit, Neon/Render/Vercel staging configurations, provisioning decisions, rollback plans, cost estimates, and student data flow audits.
+
+### Fixed
+- **Student Profile Schema & Onboarding Synchrony**:
+  - **Profile Status Column (`src/db/schema.ts`, `src/db/seed.ts`)**: Added `profile_status TEXT NOT NULL DEFAULT 'INCOMPLETE'` column to `student_profiles` table definition and updated default seed entries to `'COMPLETE'` with `profile_submitted = TRUE`.
+  - **Adversarial Queue Test Suites Synchronization**: Updated `tests/waiting_room_adversarial_queue.test.ts`, `tests/waiting_room_release_and_locking.test.ts`, and `tests/waiting_room_telemetry_phase3.test.ts` to populate required `profile_submitted` and `profile_status` fields during test fixture insertion.
+- **Vite Cloud Build Environment Detection**:
+  - **Strict `VITE_APP_ENV` Validation (`vite.config.ts`)**: Required explicit `VITE_APP_ENV` ("production" or "staging") during Vercel builds without automatically inferring DORMEX application environment from platform variables.
   - **Resend API Transactional Email Service (`src/auth/emailService.ts`)**: Built production transactional email transport for single-use password reset tokens, login email OTP verification, authenticator recovery tokens, and institutional notifications via official Resend HTTPS API (`https://api.resend.com/emails`) with RFC 5322 compliant headers, sender validation (`DORMEX Security <noreply@...>` or custom verified domain), HTML templates, test mailer fallback, and robust timeout/retry handling.
   - **Hardened Email OTP & Password Recovery Engine (`src/auth/service.ts`)**:
     - Implemented `issueEmailOtpForChallenge` and `verifyEmailOtpForChallenge` supporting student login MFA via registered email OTPs.
