@@ -189,8 +189,8 @@ Students who wish to request a room change must apply within the official 48-hou
           parent_name, parent_relationship, parent_phone, parent_email,
           local_guardian_name, local_guardian_relationship, local_guardian_phone,
           fee_status, fee_receipt_ref, fee_payment_timestamp, fee_verified_by, fee_verified_at,
-          priority_assignment_source, profile_submitted, profile_submitted_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+          priority_assignment_source, profile_submitted, profile_submitted_at, profile_status
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
         ON CONFLICT (id) DO UPDATE
           SET academic_year = EXCLUDED.academic_year,
               quota_category = EXCLUDED.quota_category,
@@ -198,7 +198,9 @@ Students who wish to request a room change must apply within the official 48-hou
               eligibility_status = EXCLUDED.eligibility_status,
               fee_status = EXCLUDED.fee_status,
               fee_receipt_ref = EXCLUDED.fee_receipt_ref,
-              fee_payment_timestamp = EXCLUDED.fee_payment_timestamp`,
+              fee_payment_timestamp = EXCLUDED.fee_payment_timestamp,
+              profile_submitted = EXCLUDED.profile_submitted,
+              profile_status = EXCLUDED.profile_status`,
         [
           profileId,
           userId,
@@ -227,7 +229,8 @@ Students who wish to request a room change must apply within the official 48-hou
           verifiedAt,
           'AUTOMATIC_FEE',
           true,
-          new Date(Date.UTC(2026, 7, 10, 8, 30, 0)).toISOString()
+          new Date(Date.UTC(2026, 7, 10, 8, 30, 0)).toISOString(),
+          'COMPLETE'
         ]
       );
 
@@ -264,9 +267,9 @@ Students who wish to request a room change must apply within the official 48-hou
       await db.query(
         `INSERT INTO student_profiles (
           id, user_id, college_id, full_name, academic_year, department, gender, quota_category, eligibility_status, assigned_priority, proctor_user_id,
-          fee_status, fee_receipt_ref, fee_payment_timestamp, fee_verified_at, profile_submitted
-        ) VALUES ($1, $2, $3, $4, 2, 'CSE', 'MALE', 'GENERAL', 'ELIGIBLE', NULL, 'usr_proctor_1', 'VERIFIED', 'FEE-ALIAS-1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE)
-        ON CONFLICT (id) DO UPDATE SET eligibility_status = 'ELIGIBLE', fee_status = 'VERIFIED'`,
+          fee_status, fee_receipt_ref, fee_payment_timestamp, fee_verified_at, profile_submitted, profile_status
+        ) VALUES ($1, $2, $3, $4, 2, 'CSE', 'MALE', 'GENERAL', 'ELIGIBLE', NULL, 'usr_proctor_1', 'VERIFIED', 'FEE-ALIAS-1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE, 'COMPLETE')
+        ON CONFLICT (id) DO UPDATE SET eligibility_status = 'ELIGIBLE', fee_status = 'VERIFIED', profile_submitted = TRUE, profile_status = 'COMPLETE'`,
         [pid, uid, cid, name]
       );
 

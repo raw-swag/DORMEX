@@ -42,9 +42,9 @@ describe('Phase 3: Student Waiting Room Live Telemetry & SSE Suite', () => {
       [s1User.rows[0].id]
     );
     const p1 = await db.query(
-      `INSERT INTO student_profiles (id, user_id, college_id, full_name, department, gender, academic_year, quota_category, eligibility_status, assigned_priority)
-       VALUES ('prof_test_p3_s1', $1, '1SI25CS001', 'Phase 3 Student One', 'Computer Science', 'MALE', 2, 'GENERAL', 'ELIGIBLE', 1)
-       ON CONFLICT (id) DO UPDATE SET eligibility_status = 'ELIGIBLE', assigned_priority = 1
+      `INSERT INTO student_profiles (id, user_id, college_id, full_name, department, gender, academic_year, quota_category, eligibility_status, assigned_priority, profile_submitted, profile_status)
+       VALUES ('prof_test_p3_s1', $1, '1SI25CS001', 'Phase 3 Student One', 'Computer Science', 'MALE', 2, 'GENERAL', 'ELIGIBLE', 1, TRUE, 'COMPLETE')
+       ON CONFLICT (id) DO UPDATE SET eligibility_status = 'ELIGIBLE', assigned_priority = 1, profile_submitted = TRUE, profile_status = 'COMPLETE'
        RETURNING id`,
       [s1User.rows[0].id]
     );
@@ -71,9 +71,9 @@ describe('Phase 3: Student Waiting Room Live Telemetry & SSE Suite', () => {
       [s2User.rows[0].id]
     );
     const p2 = await db.query(
-      `INSERT INTO student_profiles (id, user_id, college_id, full_name, department, gender, academic_year, quota_category, eligibility_status, assigned_priority)
-       VALUES ('prof_test_p3_s2', $1, '1SI25CS002', 'Phase 3 Student Two', 'Computer Science', 'MALE', 2, 'GENERAL', 'ELIGIBLE', 2)
-       ON CONFLICT (id) DO UPDATE SET eligibility_status = 'ELIGIBLE', assigned_priority = 2
+      `INSERT INTO student_profiles (id, user_id, college_id, full_name, department, gender, academic_year, quota_category, eligibility_status, assigned_priority, profile_submitted, profile_status)
+       VALUES ('prof_test_p3_s2', $1, '1SI25CS002', 'Phase 3 Student Two', 'Computer Science', 'MALE', 2, 'GENERAL', 'ELIGIBLE', 2, TRUE, 'COMPLETE')
+       ON CONFLICT (id) DO UPDATE SET eligibility_status = 'ELIGIBLE', assigned_priority = 2, profile_submitted = TRUE, profile_status = 'COMPLETE'
        RETURNING id`,
       [s2User.rows[0].id]
     );

@@ -72,8 +72,8 @@ describe('DORMEX Phase 2: Priority Window Release & Locking Strategy Suite', () 
     `);
 
     await db.query(`
-      INSERT INTO student_profiles (id, user_id, college_id, full_name, academic_year, department, gender, quota_category, eligibility_status, assigned_priority)
-      VALUES ('${profileId}', '${userId}', '${collegeId}', 'Release Candidate ${idNum}', 1, 'CS', 'MALE', '${quota}', 'ELIGIBLE', ${assignedPriority ?? 'NULL'})
+      INSERT INTO student_profiles (id, user_id, college_id, full_name, academic_year, department, gender, quota_category, eligibility_status, assigned_priority, profile_submitted, profile_status)
+      VALUES ('${profileId}', '${userId}', '${collegeId}', 'Release Candidate ${idNum}', 1, 'CS', 'MALE', '${quota}', 'ELIGIBLE', ${assignedPriority ?? 'NULL'}, TRUE, 'COMPLETE')
     `);
 
     return { userId, profileId, collegeId };

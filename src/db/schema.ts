@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS student_profiles (
     priority_override_reason TEXT,
     profile_submitted BOOLEAN NOT NULL DEFAULT FALSE,
     profile_submitted_at TIMESTAMP WITH TIME ZONE,
+    profile_status TEXT NOT NULL DEFAULT 'INCOMPLETE',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
