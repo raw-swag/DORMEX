@@ -15,7 +15,9 @@ export default defineConfig(({ mode }) => {
 
   // 2. Build-time configuration validation when running in cloud deployment (Vercel):
   // When building for a deployed cloud environment, we validate environment variables immediately.
-  // This fails the build fast before producing an invalid or insecure artifact.
+  // Every cloud deployment strictly REQUIRES an explicit VITE_APP_ENV ("production" or "staging").
+  // We do NOT infer DORMEX application environment identity from Vercel platform environment (VERCEL_ENV).
+  // Missing or invalid VITE_APP_ENV strictly fails closed to prevent unintended cross-environment behavior.
   if (isVercelBuild && mode === 'production') {
     const appEnv = (process.env.VITE_APP_ENV || '').trim().toLowerCase();
     const validEnvs = ['production', 'staging'];
