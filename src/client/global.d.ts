@@ -4,3 +4,4 @@ declare module '*.css' {
 }
 
 declare const __DORMEX_IS_PROD__: boolean;
+declare const __DORMEX_IS_CLOUD_DEPLOYED__: boolean;

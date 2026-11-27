@@ -16,6 +16,10 @@ export interface DatabaseConfig {
   idleTimeoutMs: number;
   connectionTimeoutMs: number;
   isRenderInternal: boolean;
+  expectedDbName?: string;
+  expectedDbHost?: string;
+  autoMigrate: boolean;
+  autoSeed: boolean;
 }
 
 export interface AuthConfig {
@@ -28,7 +32,9 @@ export interface AuthConfig {
 
 export interface ServerConfig {
   env: AppEnvironment;
+  appEnv: AppEnvironment;
   isProduction: boolean;
+  isStaging: boolean;
   isTest: boolean;
   isDevelopment: boolean;
   port: number;
@@ -43,6 +49,11 @@ export interface ServerConfig {
     user?: string;
     from: string;
   };
+  email: {
+    isResendConfigured: boolean;
+    recipientAllowlist: string[];
+    isRestricted: boolean;
+  };
   demo: {
     allowDemoSeed: boolean;
   };
@@ -56,6 +67,11 @@ export const PRODUCTION_DEFAULT_ALLOWED_ORIGINS = [
   'https://dormex-api-s4qq.onrender.com',
 ];
 
+export const STAGING_DEFAULT_ALLOWED_ORIGINS = [
+  'https://dormex-staging.vercel.app',
+  'https://dormex-api-staging.onrender.com',
+];
+
 export const DEVELOPMENT_LOCAL_ORIGINS = [
   'http://localhost:5173',
   'http://localhost:3000',
@@ -65,25 +81,36 @@ export const DEVELOPMENT_LOCAL_ORIGINS = [
 
 export const DEFAULT_ALLOWED_ORIGINS = [
   ...PRODUCTION_DEFAULT_ALLOWED_ORIGINS,
+  ...STAGING_DEFAULT_ALLOWED_ORIGINS,
   ...DEVELOPMENT_LOCAL_ORIGINS,
 ];
+
+export const VALID_APP_ENVIRONMENTS: AppEnvironment[] = ['development', 'test', 'staging', 'production'];
 
 /**
  * Validates and loads application configuration from process.env.
  * Throws explicit, safe errors with zero secret disclosure if mandatory production configuration is missing.
  */
 export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemoryDb: boolean = false): ServerConfig {
+  const validEnvs = VALID_APP_ENVIRONMENTS;
+  // Cross-environment database identity safeguards:
+  // If DORMEX_APP_ENV is explicitly specified, enforce valid environment
+  const explicitAppEnv = env.DORMEX_APP_ENV?.trim().toLowerCase();
+  if (explicitAppEnv && !validEnvs.includes(explicitAppEnv as AppEnvironment)) {
+    throw new Error(`FATAL_CONFIG_ERROR: Invalid DORMEX_APP_ENV '${explicitAppEnv}'. Must be one of: ${validEnvs.join(', ')}.`);
+  }
+
   // Detect Render cloud environment automatically (Render sets RENDER=true or IS_RENDER=true)
   const isRenderEnvironment = env.RENDER === 'true' || !!env.IS_RENDER;
-  const rawEnv = (env.NODE_ENV || (isRenderEnvironment ? 'production' : 'development')).trim().toLowerCase();
-  const validEnvs: AppEnvironment[] = ['development', 'test', 'staging', 'production'];
+  const rawEnv = (env.DORMEX_APP_ENV || env.NODE_ENV || (isRenderEnvironment ? 'production' : 'development')).trim().toLowerCase();
   
   if (!validEnvs.includes(rawEnv as AppEnvironment)) {
-    throw new Error(`FATAL_CONFIG_ERROR: Invalid NODE_ENV '${rawEnv}'. Must be one of: ${validEnvs.join(', ')}.`);
+    throw new Error(`FATAL_CONFIG_ERROR: Invalid runtime environment '${rawEnv}'. Must be one of: ${validEnvs.join(', ')}.`);
   }
 
   const appEnv = rawEnv as AppEnvironment;
   const isProduction = appEnv === 'production';
+  const isStaging = appEnv === 'staging';
   const isTest = appEnv === 'test';
   const isDevelopment = appEnv === 'development';
 
@@ -98,10 +125,103 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemo
 
   // 2. Database validation
   const dbUrl = env.DATABASE_URL ? env.DATABASE_URL.trim() : undefined;
-  // In production, DATABASE_URL is mandatory unless allowMemoryDb override is provided
-  if (isProduction && !dbUrl && !allowMemoryDb && env.ALLOW_MEMORY_DB !== 'true') {
-    throw new Error('FATAL_DATABASE_CONFIG: Production requires an externally supplied DATABASE_URL (PostgreSQL)');
+  // In production or staging, DATABASE_URL is mandatory unless allowMemoryDb override is provided
+  if ((isProduction || isStaging) && !dbUrl && !allowMemoryDb && env.ALLOW_MEMORY_DB !== 'true') {
+    throw new Error(`FATAL_DATABASE_CONFIG: ${isProduction ? 'Production' : 'Staging'} requires an externally supplied DATABASE_URL (PostgreSQL)`);
   }
+
+  // Database Identity & Collision Protection:
+  // If an expected database name or host/instance is configured, enforce strict match.
+  // NOTE ON NEON ARCHITECTURE:
+  // A Neon hostname format is `ep-<endpoint-id>.<region>.aws.neon.tech`.
+  // The `ep-...` token identifies a stateless compute endpoint, NOT a persistent project or branch ID.
+  // Neon compute endpoints may be replaced, scaled, or assigned without changing the underlying storage branch.
+  // Therefore, EXPECTED_DATABASE_HOST strictly validates the authorized compute endpoint hostname,
+  // while project and branch identity cannot be verified purely from static hostname inspection.
+  // Full project/branch verification requires either:
+  // 1. Live database identity marker (e.g. institutional `app_environment_identity` table)
+  // 2. Control plane Neon API verification with separate management credentials.
+  const expectedDbName = env.EXPECTED_DATABASE_NAME?.trim().toLowerCase();
+  const expectedDbHost = env.EXPECTED_DATABASE_HOST?.trim().toLowerCase();
+  const expectedComputeEndpoint = env.EXPECTED_NEON_COMPUTE_ENDPOINT?.trim().toLowerCase();
+  const expectedMarker = env.EXPECTED_DATABASE_IDENTITY_MARKER?.trim().toLowerCase();
+
+  if (dbUrl) {
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(dbUrl);
+    } catch {
+      throw new Error('FATAL_DATABASE_CONFIG: Malformed DATABASE_URL connection string');
+    }
+
+    const dbPath = (parsed.pathname || '').replace(/^\/+/, '').toLowerCase();
+    const hostLower = parsed.hostname.toLowerCase();
+
+    // Staging hard guard: cannot accidentally point to production Render database host or production DB name
+    if (isStaging) {
+      if (
+        hostLower === 'dpg-dbnjeqrl550s73fcr1lg-a' ||
+        hostLower.startsWith('dpg-dbnjeqrl550s73fcr1lg-a') ||
+        dbPath === 'dormex_production'
+      ) {
+        throw new Error('DATABASE_IDENTITY_VIOLATION: Staging environment cannot use production Render internal database or production database name');
+      }
+    }
+
+    // In staging with a non-localhost remote database URL, database identity configuration cannot be omitted
+    const isLocalDatabase = hostLower === 'localhost' || hostLower === '127.0.0.1';
+    if (isStaging && !isLocalDatabase && !expectedDbName && !expectedDbHost && !expectedComputeEndpoint) {
+      throw new Error(
+        'FATAL_DATABASE_CONFIG: Staging environment requires explicit database identity verification. ' +
+        'At least one of EXPECTED_DATABASE_NAME, EXPECTED_DATABASE_HOST, or EXPECTED_NEON_COMPUTE_ENDPOINT must be configured.'
+      );
+    }
+
+    // Reject copying production's expected identity directly into staging
+    if (isStaging) {
+      if (expectedDbName === 'dormex_production' || expectedDbName === 'production') {
+        throw new Error("DATABASE_IDENTITY_VIOLATION: Staging cannot configure EXPECTED_DATABASE_NAME to 'dormex_production' or 'production'");
+      }
+      if (expectedDbHost && (expectedDbHost === 'dpg-dbnjeqrl550s73fcr1lg-a' || expectedDbHost.startsWith('dpg-dbnjeqrl550s73fcr1lg-a'))) {
+        throw new Error('DATABASE_IDENTITY_VIOLATION: Staging cannot configure EXPECTED_DATABASE_HOST to production Render database host');
+      }
+    }
+
+    // 1. Database name check
+    if (expectedDbName) {
+      if (dbPath !== expectedDbName) {
+        throw new Error(`DATABASE_IDENTITY_MISMATCH: Connected database name '${dbPath}' does not match EXPECTED_DATABASE_NAME '${expectedDbName}'`);
+      }
+    }
+
+    // 2. Database host / compute endpoint check (prevents two DB instances with identical DB names from colliding)
+    if (expectedDbHost) {
+      if (hostLower !== expectedDbHost && !hostLower.includes(expectedDbHost)) {
+        throw new Error(`DATABASE_IDENTITY_MISMATCH: Connected database host '${hostLower}' does not match EXPECTED_DATABASE_HOST '${expectedDbHost}'`);
+      }
+    }
+
+    // 3. Explicit Neon compute endpoint ID assertion
+    // Neon compute endpoints strictly start with `ep-`
+    if (expectedComputeEndpoint) {
+      const endpointId = hostLower.split('.')[0];
+      if (endpointId !== expectedComputeEndpoint && !hostLower.includes(expectedComputeEndpoint)) {
+        throw new Error(`DATABASE_IDENTITY_MISMATCH: Connected compute endpoint '${endpointId}' does not match EXPECTED_NEON_COMPUTE_ENDPOINT '${expectedComputeEndpoint}'`);
+      }
+    }
+  }
+
+  // Migration & Seeding controls:
+  // Production and staging NEVER auto-migrate or auto-seed on startup by default.
+  // Must be explicitly enabled via AUTO_MIGRATE=true or AUTO_SEED=true
+  // Even if AUTO_SEED=true is set in production, seedDatabase() will NOT execute demo seeding (allowDemoSeed=false).
+  const autoMigrate = env.AUTO_MIGRATE !== undefined
+    ? env.AUTO_MIGRATE === 'true'
+    : (isDevelopment || isTest); // disabled in production and staging by default
+
+  const autoSeed = env.AUTO_SEED !== undefined
+    ? env.AUTO_SEED === 'true'
+    : (isDevelopment || isTest); // disabled in production and staging by default
 
   // Detect SSL requirement: cloud postgres, neon, -pooler, or explicit PG_SSL=true
   const isCloudOrSslUrl = !!dbUrl && (
@@ -151,25 +271,30 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemo
 
   // 3. Authentication & JWT validation
   const rawJwtSecret = env.JWT_SECRET ? env.JWT_SECRET.trim() : '';
-  if (isProduction && rawJwtSecret.length < 32) {
-    throw new Error('FATAL_CONFIG_ERROR: Production requires an externally supplied JWT_SECRET with at least 32 characters');
+  if ((isProduction || isStaging) && rawJwtSecret.length < 32) {
+    throw new Error(`FATAL_CONFIG_ERROR: ${isProduction ? 'Production' : 'Staging'} requires an externally supplied JWT_SECRET with at least 32 characters`);
   }
 
   const effectiveJwtSecret = rawJwtSecret || 'dormex-super-secure-jwt-signing-key-2026';
 
   const rawCookieSecret = env.COOKIE_SECRET ? env.COOKIE_SECRET.trim() : '';
-  if (isProduction && rawCookieSecret.length < 32) {
-    throw new Error('FATAL_CONFIG_ERROR: Production requires an externally supplied COOKIE_SECRET with at least 32 characters');
+  if ((isProduction || isStaging) && rawCookieSecret.length < 32) {
+    throw new Error(`FATAL_CONFIG_ERROR: ${isProduction ? 'Production' : 'Staging'} requires an externally supplied COOKIE_SECRET with at least 32 characters`);
   }
 
-  // 4. CORS Allowed Origins (Production strictly enforces production origins and excludes localhost)
+  // 4. CORS Allowed Origins (Production and Staging enforce isolated origins and exclude localhost)
   const configuredOrigins = env.CORS_ALLOWED_ORIGINS || env.FRONTEND_ORIGIN || '';
   const parsedOrigins = configuredOrigins
     .split(',')
     .map(o => o.trim())
     .filter(Boolean);
 
-  const baseOrigins = isProduction ? PRODUCTION_DEFAULT_ALLOWED_ORIGINS : DEFAULT_ALLOWED_ORIGINS;
+  let baseOrigins = DEFAULT_ALLOWED_ORIGINS;
+  if (isProduction) {
+    baseOrigins = PRODUCTION_DEFAULT_ALLOWED_ORIGINS;
+  } else if (isStaging) {
+    baseOrigins = STAGING_DEFAULT_ALLOWED_ORIGINS;
+  }
   const corsAllowedOrigins = Array.from(new Set([...baseOrigins, ...parsedOrigins]));
 
   // 5. SMTP configuration
@@ -179,13 +304,24 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemo
   const smtpFrom = env.SMTP_FROM || 'DORMEX Hostel Office <hostel-office@college.edu>';
   const smtpConfigured = !!(smtpHost && smtpUser);
 
-  // 6. Demo seeding permissions
-  // Production ALWAYS strictly blocks synthetic 30-demo-student seeding regardless of SEED_DEMO_DATA
-  const allowDemoSeed = !isProduction && (env.SEED_DEMO_DATA === 'true' || isTest || isDevelopment);
+  // 6. Resend & Email Isolation Settings
+  const resendApiKey = env.RESEND_API_KEY ? env.RESEND_API_KEY.trim() : undefined;
+  const recipientAllowlist = (env.STAGING_EMAIL_ALLOWLIST || env.EMAIL_RECIPIENT_ALLOWLIST || '')
+    .split(',')
+    .map(e => e.trim().toLowerCase())
+    .filter(Boolean);
+  // In staging, restrict email recipients to explicit allowlist (if configured or enabled)
+  const isEmailRestricted = isStaging || env.RESTRICT_EMAIL_DELIVERY === 'true';
+
+  // 7. Demo seeding permissions
+  // Production and Staging ALWAYS strictly block synthetic 30-demo-student seeding regardless of SEED_DEMO_DATA
+  const allowDemoSeed = !isProduction && !isStaging && (env.SEED_DEMO_DATA === 'true' || isTest || isDevelopment);
 
   return {
     env: appEnv,
+    appEnv,
     isProduction,
+    isStaging,
     isTest,
     isDevelopment,
     port,
@@ -199,6 +335,10 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemo
       idleTimeoutMs,
       connectionTimeoutMs,
       isRenderInternal,
+      expectedDbName,
+      expectedDbHost,
+      autoMigrate,
+      autoSeed,
     },
     auth: {
       jwtSecret: effectiveJwtSecret,
@@ -213,6 +353,11 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemo
       port: isNaN(smtpPort) ? 587 : smtpPort,
       user: smtpUser,
       from: smtpFrom,
+    },
+    email: {
+      isResendConfigured: !!(resendApiKey && !resendApiKey.includes('your_')),
+      recipientAllowlist,
+      isRestricted: isEmailRestricted,
     },
     demo: {
       allowDemoSeed,

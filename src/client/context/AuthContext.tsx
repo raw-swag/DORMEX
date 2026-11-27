@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { resolveApiUrl } from '../api/apiUrl.js';
 
 export type Role = 'STUDENT' | 'PROCTOR' | 'WARDEN' | 'DEPUTY_WARDEN' | 'CHIEF_WARDEN' | 'HOSTEL_OFFICE' | 'SUPER_ADMIN';
 
@@ -20,6 +21,8 @@ export interface MfaChallengeState {
   required: boolean;
   mfaEnrolled: boolean;
   challengeToken: string;
+  mfaMethod?: 'TOTP' | 'EMAIL_OTP' | 'TOTP_ENROLLMENT';
+  maskedEmail?: string;
 }
 
 export interface AuthContextType {
@@ -85,7 +88,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       try {
-        const res = await fetch('/api/auth/me', {
+        const res = await fetch(resolveApiUrl('/api/auth/me'), {
           credentials: 'same-origin',
         });
         if (res.ok) {
@@ -149,7 +152,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     // Authoritative backend authentication with HttpOnly cookie issuance
-    const res = await fetch('/api/auth/login', {
+    const res = await fetch(resolveApiUrl('/api/auth/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
@@ -162,12 +165,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (res.ok) {
       const data = await res.json();
 
-      // Check if MFA challenge is issued for privileged accounts
+      // Check if MFA challenge is issued
       if (data.mfaRequired && data.challengeToken) {
         const challenge: MfaChallengeState = {
           required: true,
           mfaEnrolled: data.mfaEnrolled !== false,
           challengeToken: data.challengeToken,
+          mfaMethod: data.mfaMethod || (data.mfaEnrolled ? 'TOTP' : 'EMAIL_OTP'),
+          maskedEmail: data.maskedEmail,
         };
         setMfaChallenge(challenge);
         return challenge;
@@ -236,7 +241,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     try {
-      await fetch('/api/auth/logout', {
+      await fetch(resolveApiUrl('/api/auth/logout'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
@@ -253,7 +258,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const revokeAllUserSessions = async () => {
     try {
-      await fetch('/api/auth/logout', {
+      await fetch(resolveApiUrl('/api/auth/logout'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
@@ -301,8 +306,9 @@ export async function apiFetch(path: string, options: RequestInit = {}, session?
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(path, {
-    credentials: 'same-origin',
+  const resolvedUrl = resolveApiUrl(path);
+  const res = await fetch(resolvedUrl, {
+    credentials: resolvedUrl.startsWith('http') ? 'include' : 'same-origin',
     ...options,
     headers,
   });

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { resolveApiUrl } from '../api/apiUrl.js';
 import { 
   UserPlus, 
   KeyRound, 
@@ -50,10 +51,11 @@ export const AccountActivationModal: React.FC<AccountActivationModalProps> = ({
     setSuccessMessage(null);
 
     try {
-      const res = await fetch('/api/auth/activate-account', {
+      const endpoint = resolveApiUrl('/api/auth/activate-account');
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
+        credentials: endpoint.startsWith('http') ? 'include' : 'same-origin',
         body: JSON.stringify({
           token: cleanToken,
           initialPassword: passwordInput,

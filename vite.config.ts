@@ -2,7 +2,65 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig(({ mode }) => {
+  // 1. Vercel deployment detection:
+  // Vercel sets VERCEL="1", VERCEL_ENV ("production" | "preview" | "development"), and CI="1" in Node process.env.
+  // We check these standard variables and any VITE_VERCEL / VITE_VERCEL_ENV overrides.
+  const isVercelBuild = !!(
+    process.env.VERCEL === '1' ||
+    process.env.VERCEL_ENV ||
+    process.env.VITE_VERCEL === '1' ||
+    process.env.VITE_VERCEL_ENV ||
+    process.env.VITE_IS_DEPLOYED === 'true'
+  );
+
+  // 2. Build-time configuration validation when running in cloud deployment (Vercel):
+  // When building for a deployed cloud environment, we validate environment variables immediately.
+  // This fails the build fast before producing an invalid or insecure artifact.
+  if (isVercelBuild && mode === 'production') {
+    const appEnv = (process.env.VITE_APP_ENV || '').trim().toLowerCase();
+    const validEnvs = ['production', 'staging'];
+
+    if (!appEnv) {
+      throw new Error(
+        'FATAL_BUILD_ERROR: Vercel deployment build requires an explicit VITE_APP_ENV ("production" or "staging"). Build aborted.'
+      );
+    }
+
+    if (!validEnvs.includes(appEnv)) {
+      throw new Error(
+        `FATAL_BUILD_ERROR: Invalid VITE_APP_ENV '${appEnv}'. Cloud deployments must be one of: ${validEnvs.join(', ')}. Build aborted.`
+      );
+    }
+
+    if (appEnv === 'staging') {
+      const apiBaseUrl = (process.env.VITE_API_BASE_URL || '').trim();
+      if (!apiBaseUrl) {
+        throw new Error(
+          'FATAL_BUILD_ERROR: Vercel staging deployment requires an explicit VITE_API_BASE_URL pointing to the staging backend. Build aborted.'
+        );
+      }
+
+      let parsed: URL;
+      try {
+        parsed = new URL(apiBaseUrl);
+      } catch {
+        throw new Error(`FATAL_BUILD_ERROR: Malformed VITE_API_BASE_URL '${apiBaseUrl}'. Build aborted.`);
+      }
+
+      const host = parsed.hostname.toLowerCase();
+      const forbiddenProdHosts = ['dormex-api-s4qq.onrender.com', 'dormex.sit.ac.in', 'dormex-api.sit.ac.in'];
+      if (forbiddenProdHosts.some(ph => host === ph || host.endsWith(`.${ph}`))) {
+        throw new Error(
+          `FATAL_BUILD_ERROR: Vercel staging deployment cannot configure VITE_API_BASE_URL targeting production backend '${host}'. Build aborted.`
+        );
+      }
+    }
+  }
+
   return {
+    define: {
+      ...(mode === 'test' ? {} : { __DORMEX_IS_CLOUD_DEPLOYED__: JSON.stringify(isVercelBuild) }),
+    },
     plugins: [react()],
     server: {
       port: 5173,

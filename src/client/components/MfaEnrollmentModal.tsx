@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import QRCode from 'qrcode';
+import { resolveApiUrl } from '../api/apiUrl.js';
 import { 
   ShieldCheck, 
   KeyRound, 
@@ -6,7 +8,9 @@ import {
   Loader2, 
   CheckCircle2,
   Copy,
-  ArrowRight
+  ArrowRight,
+  QrCode as QrIcon,
+  Printer
 } from 'lucide-react';
 
 interface MfaEnrollmentModalProps {
@@ -30,6 +34,8 @@ export const MfaEnrollmentModal: React.FC<MfaEnrollmentModalProps> = ({
   const [copiedKey, setCopiedKey] = useState<boolean>(false);
   const [copiedCodes, setCopiedCodes] = useState<boolean>(false);
 
+  const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
+
   // Initialize enrollment secret
   React.useEffect(() => {
     let mounted = true;
@@ -41,10 +47,11 @@ export const MfaEnrollmentModal: React.FC<MfaEnrollmentModalProps> = ({
         if (challengeToken) {
           headers['Authorization'] = `Bearer ${challengeToken}`;
         }
-        const res = await fetch('/api/auth/mfa/enroll', {
+        const enrollEndpoint = resolveApiUrl('/api/auth/mfa/enroll');
+        const res = await fetch(enrollEndpoint, {
           method: 'POST',
           headers,
-          credentials: 'same-origin',
+          credentials: enrollEndpoint.startsWith('http') ? 'include' : 'same-origin',
         });
         const data = await res.json();
         if (!res.ok) {
@@ -53,6 +60,12 @@ export const MfaEnrollmentModal: React.FC<MfaEnrollmentModalProps> = ({
         if (mounted) {
           setBase32Secret(data.base32Secret || '');
           setKeyUri(data.keyUri || '');
+          if (data.keyUri) {
+            try {
+              const url = await QRCode.toDataURL(data.keyUri, { width: 190, margin: 1 });
+              if (mounted) setQrCodeDataUrl(url);
+            } catch {}
+          }
           setStep('verify');
         }
       } catch (err: any) {
@@ -88,10 +101,11 @@ export const MfaEnrollmentModal: React.FC<MfaEnrollmentModalProps> = ({
       if (challengeToken) {
         headers['Authorization'] = `Bearer ${challengeToken}`;
       }
-      const res = await fetch('/api/auth/mfa/verify-setup', {
+      const verifyEndpoint = resolveApiUrl('/api/auth/mfa/verify-setup');
+      const res = await fetch(verifyEndpoint, {
         method: 'POST',
         headers,
-        credentials: 'same-origin',
+        credentials: verifyEndpoint.startsWith('http') ? 'include' : 'same-origin',
         body: JSON.stringify({ code: cleanCode }),
       });
 
@@ -170,16 +184,26 @@ export const MfaEnrollmentModal: React.FC<MfaEnrollmentModalProps> = ({
           <div className="space-y-4">
             <div className="space-y-2">
               <span className="text-xs font-bold uppercase tracking-wider text-[#627084] dark:text-[#91A4BA] block">
-                Step 1: Add to Authenticator App
+                Step 1: Scan QR Code or Enter Key
               </span>
               <p className="text-xs text-[#203653] dark:text-[#F1F5F9]">
-                Add this key to your authenticator application (Google Authenticator, Microsoft Authenticator, or Aegis):
+                Scan with your authenticator application (Google Authenticator, Microsoft Authenticator, or Aegis):
               </p>
 
+              {qrCodeDataUrl && (
+                <div className="flex flex-col items-center justify-center p-3 bg-white dark:bg-white rounded-xl border border-[#E2E6E8] max-w-[200px] mx-auto shadow-xs">
+                  <img src={qrCodeDataUrl} alt="TOTP Enrollment QR Code" className="w-40 h-40" />
+                  <span className="text-[10px] text-gray-500 font-semibold mt-1">Scan in Authenticator</span>
+                </div>
+              )}
+
               <div className="p-3 bg-[#F7F6F1] dark:bg-[#0A1626] rounded-xl border border-[#E2E6E8] dark:border-[#293B52] flex items-center justify-between gap-2">
-                <code className="text-xs font-mono font-bold text-[#016A62] dark:text-[#63D6C6] select-all break-all">
-                  {base32Secret}
-                </code>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#627084] dark:text-[#91A4BA] block">Manual Entry Secret:</span>
+                  <code className="text-xs font-mono font-bold text-[#016A62] dark:text-[#63D6C6] select-all break-all">
+                    {base32Secret}
+                  </code>
+                </div>
                 <button
                   type="button"
                   onClick={copySecret}
@@ -189,12 +213,6 @@ export const MfaEnrollmentModal: React.FC<MfaEnrollmentModalProps> = ({
                   <span>{copiedKey ? 'Copied' : 'Copy'}</span>
                 </button>
               </div>
-
-              {keyUri && (
-                <div className="text-[11px] text-[#627084] dark:text-[#91A4BA]">
-                  URI Scheme: <code className="text-[10px] select-all break-all">{keyUri}</code>
-                </div>
-              )}
             </div>
 
             <form onSubmit={handleVerifySetup} noValidate className="space-y-4 pt-2">

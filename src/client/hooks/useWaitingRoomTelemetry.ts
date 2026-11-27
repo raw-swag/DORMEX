@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { apiFetch } from '../context/AuthContext.js';
+import { resolveApiUrl } from '../api/apiUrl.js';
 
 export interface StudentTelemetryState {
   cycleId: string;
@@ -113,7 +114,7 @@ export function useWaitingRoomTelemetry(
     isFallbackRef.current = false;
 
     try {
-      const sseUrl = `/api/allocation-cycles/${cycleId}/waiting-room/live`;
+      const sseUrl = resolveApiUrl(`/api/allocation-cycles/${cycleId}/waiting-room/live`);
       const es = new EventSource(sseUrl, { withCredentials: true });
       eventSourceRef.current = es;
 

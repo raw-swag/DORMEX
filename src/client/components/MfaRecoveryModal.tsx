@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { resolveApiUrl } from '../api/apiUrl.js';
 import { 
   ShieldCheck, 
   KeyRound, 
@@ -42,10 +43,11 @@ export const MfaRecoveryModal: React.FC<MfaRecoveryModalProps> = ({
     setError(null);
 
     try {
-      const res = await fetch('/api/auth/mfa/recovery', {
+      const recoveryEndpoint = resolveApiUrl('/api/auth/mfa/recovery');
+      const res = await fetch(recoveryEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
+        credentials: recoveryEndpoint.startsWith('http') ? 'include' : 'same-origin',
         body: JSON.stringify({
           identifier: cleanId,
           recoveryCode: cleanCode,

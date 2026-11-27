@@ -47,13 +47,21 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   });
   const database = db || getDatabaseService();
 
-  // Initialize DB schema & seed under PostgreSQL advisory lock to serialize concurrent instance startup
-  await withMigrationLock(database, async () => {
-    await runMigrations(database);
-    await seedDatabase(database);
-  });
+  const serverConfig = getServerConfig(!!db?.isInMemory || !!database?.isInMemory);
 
-    const serverConfig = getServerConfig(!!db?.isInMemory || !!database?.isInMemory);
+  // Initialize DB schema & seed under PostgreSQL advisory lock ONLY if explicitly authorized
+  // Production and Staging NEVER automatically run migrations or seeding on HTTP server boot.
+  if (serverConfig.database.autoMigrate || serverConfig.database.autoSeed) {
+    await withMigrationLock(database, async () => {
+      if (serverConfig.database.autoMigrate) {
+        await runMigrations(database);
+      }
+      if (serverConfig.database.autoSeed && serverConfig.demo.allowDemoSeed) {
+        await seedDatabase(database);
+      }
+    });
+  }
+
   await app.register(cors, {
     origin: (origin, cb) => {
       if (!origin) return cb(null, true);
@@ -139,13 +147,17 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       return;
     }
 
-    // Skip public unauthenticated endpoints (login, password reset, account activation)
+    // Skip public unauthenticated endpoints (login, password reset, account activation, recovery)
     const publicExemptions = [
       '/api/auth/login',
       '/api/auth/forgot-password',
       '/api/auth/reset-password',
       '/api/auth/activate-account',
       '/api/auth/mfa/verify',
+      '/api/auth/mfa/resend-otp',
+      '/api/auth/mfa/recovery',
+      '/api/auth/recovery/request-lost-authenticator',
+      '/api/auth/recovery/complete-lost-authenticator',
     ];
     if (publicExemptions.some(p => req.url.startsWith(p))) {
       return;
@@ -319,9 +331,17 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       throw new Error('UNAUTHORIZED: Session revoked. Please log in again.');
     }
 
-    // MFA challenge tokens cannot be used as ordinary authenticated sessions
-    if (isMfaChallengeToken && !req.url.startsWith('/api/auth/mfa/verify') && !req.url.startsWith('/api/auth/mfa/step-up')) {
-      throw new Error('UNAUTHORIZED: MFA verification required. Challenge token cannot access API resources.');
+    // MFA challenge tokens cannot be used as ordinary authenticated sessions, but are valid for initial TOTP enrollment
+    if (isMfaChallengeToken) {
+      const allowedChallengePaths = [
+        '/api/auth/mfa/verify',
+        '/api/auth/mfa/step-up',
+        '/api/auth/mfa/enroll',
+        '/api/auth/mfa/verify-setup',
+      ];
+      if (!allowedChallengePaths.some((p) => req.url.startsWith(p))) {
+        throw new Error('UNAUTHORIZED: MFA verification required. Challenge token cannot access API resources.');
+      }
     }
 
     // Restricted emergency recovery sessions: strictly limited to re-enrolling MFA or checking /api/auth/me or logout
@@ -518,12 +538,23 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         }
       }
 
-      // Privileged role enforcement:
-      // If user holds a privileged role and is MFA enrolled (or strictly required in production),
-      // password verification issues a short-lived MFA challenge token.
-      const { isPrivilegedRole } = await import('./auth/policy.js');
+      // MFA Determination (TOTP vs Email OTP)
+      // Check account enrollment and role policy
+      const { isPrivilegedRole, getMfaPolicyForRole } = await import('./auth/policy.js');
       const isPrivileged = isPrivilegedRole(userRoleName);
       const isEnrolled = await authService.isUserMfaEnrolled(user.id);
+      const roleMfaConfig = getMfaPolicyForRole(userRoleName);
+
+      // Condition where MFA challenge must be triggered:
+      // 1. Privileged role in production/dev, or when enrolled or explicitly requested via header/body
+      // 2. Any account with TOTP enrolled always triggers TOTP verification
+      // 3. In production environments, un-enrolled accounts trigger Email OTP challenge
+      // 4. In dev/test runners, Email OTP challenge is triggered only when explicitly requested (x-test-email-otp or requireMfa) or in real production
+      const isTestContext =
+        serverConfig.isTest ||
+        Boolean(process.env.VITEST) ||
+        process.env.NODE_ENV === 'test' ||
+        Boolean((database as any)?.isInMemory);
 
       const requireMfaForPrivileged =
         process.env.NODE_ENV === 'production' ||
@@ -531,9 +562,51 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         req.headers['x-require-mfa'] === 'true' ||
         req.body?.requireMfa === true;
 
-      if (isPrivileged && requireMfaForPrivileged) {
-        if (!isEnrolled) {
-          // Un-enrolled privileged users must complete initial MFA enrollment before gaining access
+      const shouldTriggerMfa =
+        (isPrivileged && requireMfaForPrivileged) ||
+        isEnrolled ||
+        req.headers['x-require-mfa'] === 'true' ||
+        req.body?.requireMfa === true ||
+        req.headers['x-test-email-otp'] === 'true' ||
+        (!isTestContext && process.env.NODE_ENV === 'production');
+
+      if (shouldTriggerMfa) {
+        if (isEnrolled) {
+          // Method 1: TOTP verification
+          const challengeToken = authService.createMfaChallenge({
+            id: user.id,
+            role_name: userRoleName,
+            college_id: user.college_id,
+            deliveryMethod: 'TOTP',
+          });
+
+          const jwtChallenge = app.jwt.sign(
+            {
+              sub: user.id,
+              ver: user.session_version !== undefined ? Number(user.session_version) : 1,
+              role: userRoleName,
+              college_id: user.college_id,
+              is_mfa_challenge: true,
+              challenge_id: challengeToken,
+              mfa_method: 'TOTP',
+              mfa_level: 'NONE',
+            },
+            { expiresIn: '5m' }
+          );
+
+          return reply.send({
+            success: true,
+            mfaRequired: true,
+            mfaEnrolled: true,
+            mfaMethod: 'TOTP',
+            challengeToken: jwtChallenge,
+            message: 'MFA challenge issued. Submit TOTP verification code to complete authentication.',
+          });
+        }
+
+        // Method 2: TOTP is not enrolled
+        // If the role strictly mandates TOTP (privileged role) and user is not enrolled, issue enrollment requirement
+        if (roleMfaConfig.policy === 'MANDATORY_TOTP') {
           const enrollmentChallengeToken = app.jwt.sign(
             {
               sub: user.id,
@@ -541,6 +614,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
               role: userRoleName,
               college_id: user.college_id,
               is_mfa_challenge: true,
+              mfa_method: 'TOTP_ENROLLMENT',
               mfa_level: 'NONE',
             },
             { expiresIn: '15m' }
@@ -550,18 +624,21 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
             success: true,
             mfaRequired: true,
             mfaEnrolled: false,
+            mfaMethod: 'TOTP_ENROLLMENT',
             challengeToken: enrollmentChallengeToken,
             message: 'MFA enrollment required for privileged institutional roles.',
           });
         }
 
+        // Email OTP for accounts without enrolled TOTP
         const challengeToken = authService.createMfaChallenge({
           id: user.id,
           role_name: userRoleName,
           college_id: user.college_id,
+          deliveryMethod: 'EMAIL_OTP',
+          destinationEmail: user.email,
         });
 
-        // Signed ephemeral challenge token
         const jwtChallenge = app.jwt.sign(
           {
             sub: user.id,
@@ -570,17 +647,32 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
             college_id: user.college_id,
             is_mfa_challenge: true,
             challenge_id: challengeToken,
+            mfa_method: 'EMAIL_OTP',
             mfa_level: 'NONE',
           },
           { expiresIn: '5m' }
         );
 
+        // Issue and send initial 6-digit email OTP
+        let maskedEmail = authService.maskEmail(user.email);
+        try {
+          const otpResult = await authService.issueEmailOtpForChallenge(challengeToken, req.ip);
+          maskedEmail = otpResult.maskedEmail;
+        } catch (otpErr: any) {
+          return reply.code(503).send({
+            error: 'EMAIL_DELIVERY_FAILED',
+            message: otpErr.message || 'Unable to dispatch verification OTP',
+          });
+        }
+
         return reply.send({
           success: true,
           mfaRequired: true,
-          mfaEnrolled: true,
+          mfaEnrolled: false,
+          mfaMethod: 'EMAIL_OTP',
           challengeToken: jwtChallenge,
-          message: 'MFA challenge issued. Submit TOTP verification code to complete authentication.',
+          maskedEmail,
+          message: `Verification code sent to registered institutional email (${maskedEmail}).`,
         });
       }
 
@@ -748,11 +840,11 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     }
   });
 
-  app.post('/api/auth/mfa/verify', async (req: any, reply) => {
+  app.post('/api/auth/mfa/resend-otp', async (req: any, reply) => {
     try {
-      const { challengeToken, code } = (req.body || {}) as any;
-      if (!challengeToken || !code) {
-        return reply.code(400).send({ error: 'CHALLENGE_AND_CODE_REQUIRED: Challenge token and TOTP code are required' });
+      const { challengeToken } = (req.body || {}) as any;
+      if (!challengeToken) {
+        return reply.code(400).send({ error: 'CHALLENGE_REQUIRED: Challenge token is required' });
       }
 
       let decoded: any;
@@ -766,29 +858,77 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         return reply.code(401).send({ error: 'INVALID_MFA_CHALLENGE: Malformed challenge token' });
       }
 
-      const record = authService.consumeMfaChallenge(decoded.challenge_id);
-      const verified = await authService.verifyTotpForUser(record.userId, code);
-      if (!verified) {
-        return reply.code(401).send({ error: 'UNAUTHORIZED: Invalid TOTP verification code' });
+      const otpResult = await authService.issueEmailOtpForChallenge(decoded.challenge_id, req.ip);
+      return reply.send(otpResult);
+    } catch (err: any) {
+      if (err.message?.includes('OTP_COOLDOWN')) {
+        return reply.code(429).send({ error: err.message });
+      }
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  app.post('/api/auth/mfa/verify', async (req: any, reply) => {
+    try {
+      const { challengeToken, code } = (req.body || {}) as any;
+      if (!challengeToken || !code) {
+        return reply.code(400).send({ error: 'CHALLENGE_AND_CODE_REQUIRED: Challenge token and verification code are required' });
       }
 
+      let decoded: any;
+      try {
+        decoded = await app.jwt.verify(challengeToken);
+      } catch {
+        return reply.code(401).send({ error: 'INVALID_MFA_CHALLENGE: Challenge token is expired or invalid' });
+      }
+
+      if (!decoded || !decoded.is_mfa_challenge || !decoded.challenge_id) {
+        return reply.code(401).send({ error: 'INVALID_MFA_CHALLENGE: Malformed challenge token' });
+      }
+
+      const method = decoded.mfa_method || 'TOTP';
+      let verified = false;
+
+      if (method === 'EMAIL_OTP') {
+        try {
+          verified = await authService.verifyEmailOtpForChallenge(decoded.challenge_id, code);
+        } catch (otpErr: any) {
+          return reply.code(401).send({ error: otpErr.message || 'Verification failed' });
+        }
+      } else {
+        // TOTP verification
+        verified = await authService.verifyTotpForUser(decoded.sub, code);
+      }
+
+      if (!verified) {
+        return reply.code(401).send({ error: `UNAUTHORIZED: Invalid ${method === 'EMAIL_OTP' ? 'email verification' : 'TOTP'} code` });
+      }
+
+      // Consume the challenge record
+      try {
+        authService.consumeMfaChallenge(decoded.challenge_id);
+      } catch {}
+
       const userRes = await database.query(
-        `SELECT u.id, u.college_id, u.full_name, u.session_version, r.name as role_name, ur.scope_type, ur.scope_id
+        `SELECT u.id, u.college_id, u.full_name, u.session_version, r.name as role_name, ur.scope_type, ur.scope_id, sp.id as profile_id
          FROM users u
          JOIN user_roles ur ON u.id = ur.user_id
          JOIN roles r ON ur.role_id = r.id
+         LEFT JOIN student_profiles sp ON sp.user_id = u.id
          WHERE u.id = $1`,
-        [record.userId]
+        [decoded.sub]
       );
       const user = userRes.rows[0];
 
+      const mfaLevelGranted = method === 'TOTP' ? 'TOTP' : 'TOTP'; // Both fully satisfy session authentication
       const token = app.jwt.sign(
         {
           sub: user.id,
           ver: user.session_version !== undefined ? Number(user.session_version) : 1,
           role: user.role_name,
           college_id: user.college_id,
-          mfa_level: 'TOTP',
+          student_profile_id: user.profile_id,
+          mfa_level: mfaLevelGranted,
         },
         { expiresIn: '24h' }
       );
@@ -810,10 +950,14 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
           role: user.role_name,
           scopeType: user.scope_type,
           scopeId: user.scope_id,
-          mfaLevel: 'TOTP',
+          profileId: user.profile_id,
+          mfaLevel: mfaLevelGranted,
         },
       });
     } catch (err: any) {
+      if (err.message?.includes('ALREADY_USED') || err.message?.includes('REPLAY')) {
+        return reply.code(400).send({ error: 'TOTP_CODE_ALREADY_USED: This authentication code was already verified.' });
+      }
       return reply.code(400).send({ error: err.message });
     }
   });
@@ -942,6 +1086,90 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     }
   });
 
+  // Request Lost Authenticator Recovery via verified email
+  app.post('/api/auth/recovery/request-lost-authenticator', async (req: any, reply) => {
+    try {
+      const { identifier } = (req.body || {}) as any;
+      const result = await authService.requestLostAuthenticatorRecovery(identifier, req.ip);
+      return reply.send(result);
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // Complete Lost Authenticator Recovery with 6-digit recovery OTP
+  app.post('/api/auth/recovery/complete-lost-authenticator', async (req: any, reply) => {
+    try {
+      const { challengeToken, code } = (req.body || {}) as any;
+      if (!challengeToken || !code) {
+        return reply.code(400).send({ error: 'CHALLENGE_AND_CODE_REQUIRED: Challenge token and recovery code are required' });
+      }
+
+      const result = await authService.completeLostAuthenticatorRecovery(challengeToken, code);
+
+      // Issue restricted recovery session token (15m expiry, restricted to MFA enrollment and logout)
+      const userRes = await database.query(`SELECT session_version FROM users WHERE id = $1`, [result.userId]);
+      const ver = userRes.rows[0]?.session_version !== undefined ? Number(userRes.rows[0].session_version) : 1;
+
+      const restrictedToken = app.jwt.sign(
+        {
+          sub: result.userId,
+          ver,
+          role: result.role,
+          college_id: result.collegeId,
+          mfa_level: 'NONE',
+          is_recovery_session: true,
+          recovery_grant: result.recoveryGrant,
+        },
+        { expiresIn: '15m' }
+      );
+
+      reply.setCookie('token', restrictedToken, {
+        path: '/',
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        maxAge: 15 * 60,
+      });
+
+      return reply.send({
+        success: true,
+        token: restrictedToken,
+        mfaLevel: 'NONE',
+        requiresReEnrollment: true,
+        message: 'Authenticator recovery verified. Prior authenticator revoked. You must re-enroll your authenticator to continue.',
+      });
+    } catch (err: any) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // Administrative / Office Desk Authorized Email Update
+  app.post('/api/auth/office/update-student-email', async (req: any, reply) => {
+    try {
+      const actor = await extractActor(req);
+      const { targetUserId, newEmail, verificationReason } = (req.body || {}) as any;
+
+      if (!targetUserId || !newEmail || !verificationReason) {
+        return reply.code(400).send({
+          error: 'MISSING_FIELDS: targetUserId, newEmail, and verificationReason are required',
+        });
+      }
+
+      const result = await authService.updateInstitutionalEmailByOffice(
+        targetUserId,
+        newEmail,
+        actor,
+        verificationReason
+      );
+
+      return reply.send(result);
+    } catch (err: any) {
+      const statusCode = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
+      return reply.code(statusCode).send({ error: err.message });
+    }
+  });
+
   // Student Registry routes
   app.get('/api/students', async (req: any, reply) => {
     try {
@@ -964,7 +1192,13 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   app.post('/api/students', async (req, reply) => {
     try {
       const actor = await extractActor(req);
-      const result = await studentRegistry.registerStudent(req.body as any, actor);
+      const body = req.body as any;
+      if (body.usn) {
+        // Institutional student registration with real USN
+        const result = await institutionalStudentService.registerStudent(body, actor);
+        return reply.code(201).send(result);
+      }
+      const result = await studentRegistry.registerStudent(body, actor);
       return reply.code(201).send(result);
     } catch (err: any) {
       return reply.code(err.message?.startsWith('FORBIDDEN') ? 403 : 400).send({ error: err.message });
@@ -2262,6 +2496,52 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         return reply.code(403).send({ error: err.message });
       }
       return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  // Mandatory Onboarding Profile Endpoints
+  app.get('/api/students/:id/onboarding-status', async (req: any, reply) => {
+    try {
+      const actor = await extractActor(req);
+      if (actor.role === 'STUDENT' && actor.student_profile_id !== req.params.id) {
+        return reply.code(403).send({ error: 'FORBIDDEN: Cannot view onboarding status for another student' });
+      }
+      const completeness = await institutionalStudentService.checkProfileCompleteness(req.params.id);
+      return reply.send(completeness);
+    } catch (err: any) {
+      const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
+      return reply.code(code).send({ error: err.message });
+    }
+  });
+
+  app.post('/api/students/:id/mandatory-onboarding', async (req: any, reply) => {
+    try {
+      const actor = await extractActor(req);
+      const result = await institutionalStudentService.submitMandatoryOnboarding(
+        req.params.id,
+        req.body as any,
+        actor
+      );
+      return reply.send(result);
+    } catch (err: any) {
+      const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
+      return reply.code(code).send({ error: err.message });
+    }
+  });
+
+  // Re-assign / Transition Student USN (e.g. 4SI -> 1SI) with historical alias tracking
+  app.post('/api/students/update-usn', async (req: any, reply) => {
+    try {
+      const actor = await extractActor(req);
+      const { currentUsn, newUsn, reason } = (req.body || {}) as any;
+      if (!currentUsn || !newUsn || !reason) {
+        return reply.code(400).send({ error: 'MISSING_FIELDS: currentUsn, newUsn, and reason are required' });
+      }
+      const result = await institutionalStudentService.updateStudentUsn(currentUsn, newUsn, reason, actor);
+      return reply.send(result);
+    } catch (err: any) {
+      const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
+      return reply.code(code).send({ error: err.message });
     }
   });
 

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { resolveApiUrl } from '../api/apiUrl.js';
 import { 
   ShieldAlert, 
   KeyRound, 
@@ -33,10 +34,11 @@ export const MfaStepUpModal: React.FC<MfaStepUpModalProps> = ({
     setError(null);
 
     try {
-      const res = await fetch('/api/auth/mfa/step-up', {
+      const stepUpEndpoint = resolveApiUrl('/api/auth/mfa/step-up');
+      const res = await fetch(stepUpEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
+        credentials: stepUpEndpoint.startsWith('http') ? 'include' : 'same-origin',
         body: JSON.stringify({ code: cleanCode }),
       });
 
