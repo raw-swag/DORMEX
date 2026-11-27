@@ -538,37 +538,36 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         }
       }
 
-      // MFA Determination (TOTP vs Email OTP)
-      // Check account enrollment and role policy
-      const { isPrivilegedRole, getMfaPolicyForRole } = await import('./auth/policy.js');
-      const isPrivileged = isPrivilegedRole(userRoleName);
+      // MFA Determination (TOTP vs Email OTP vs Password-Only)
+      // Authoritative role-based policy:
+      // - Administrative roles (SUPER_ADMIN, CHIEF_WARDEN, WARDEN, DEPUTY_WARDEN, HOSTEL_OFFICE, PROCTOR):
+      //   Mandatory second-factor verification (TOTP if enrolled/mandated, or Email OTP challenge).
+      // - Students (STUDENT):
+      //   Ordinary student login is strictly password-only. Students must NEVER receive or be required
+      //   to enter an email OTP or TOTP challenge during ordinary login, even if legacy TOTP was previously registered.
+      const { isAdministrativeRole, getMfaPolicyForRole } = await import('./auth/policy.js');
+      const isAdminRole = isAdministrativeRole(userRoleName);
+      const isStudentRole = userRoleName === 'STUDENT';
       const isEnrolled = await authService.isUserMfaEnrolled(user.id);
       const roleMfaConfig = getMfaPolicyForRole(userRoleName);
 
-      // Condition where MFA challenge must be triggered:
-      // 1. Privileged role in production/dev, or when enrolled or explicitly requested via header/body
-      // 2. Any account with TOTP enrolled always triggers TOTP verification
-      // 3. In production environments, un-enrolled accounts trigger Email OTP challenge
-      // 4. In dev/test runners, Email OTP challenge is triggered only when explicitly requested (x-test-email-otp or requireMfa) or in real production
       const isTestContext =
         serverConfig.isTest ||
         Boolean(process.env.VITEST) ||
         process.env.NODE_ENV === 'test' ||
         Boolean((database as any)?.isInMemory);
 
-      const requireMfaForPrivileged =
-        process.env.NODE_ENV === 'production' ||
-        isEnrolled ||
-        req.headers['x-require-mfa'] === 'true' ||
-        req.body?.requireMfa === true;
-
+      // Strict Role-Based MFA trigger:
+      // 1. All administrative roles mandate a second-factor (TOTP or Email OTP).
+      // 2. In testing/debug, explicit headers ('x-test-email-otp') can request it for test suites.
+      // 3. STUDENT accounts must NEVER trigger login OTP or TOTP challenges.
       const shouldTriggerMfa =
-        (isPrivileged && requireMfaForPrivileged) ||
-        isEnrolled ||
-        req.headers['x-require-mfa'] === 'true' ||
-        req.body?.requireMfa === true ||
-        req.headers['x-test-email-otp'] === 'true' ||
-        (!isTestContext && process.env.NODE_ENV === 'production');
+        !isStudentRole && (
+          isAdminRole ||
+          isEnrolled ||
+          req.headers['x-require-mfa'] === 'true' ||
+          req.body?.requireMfa === true
+        ) || (req.headers['x-test-email-otp'] === 'true');
 
       if (shouldTriggerMfa) {
         if (isEnrolled) {
@@ -677,7 +676,6 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       }
 
       // Generate signed JWT token with sub, ver (session_version epoch)
-      const tokenMfa = (process.env.NODE_ENV !== 'production' && isPrivileged && !isEnrolled) ? 'TOTP' : 'NONE';
       const token = app.jwt.sign(
         {
           sub: user.id,
@@ -685,7 +683,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
           role: userRoleName,
           college_id: user.college_id,
           student_profile_id: userProfileId,
-          mfa_level: tokenMfa,
+          mfa_level: isEnrolled ? 'TOTP' : 'NONE',
         },
         { expiresIn: '24h' }
       );

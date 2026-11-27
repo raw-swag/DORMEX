@@ -344,12 +344,23 @@ describe('DORMEX Authentication V2 — Complete Test Suite', () => {
     });
 
     it('10. Authorized Office desk can update student registered email with audit reason', async () => {
-      // Login as Office Desk
+      // Login as Office Desk (Office desk requires OTP under administrative role policy)
+      testEmailOutbox.clear();
       const loginRes = await request(app.server)
         .post('/api/auth/login')
         .send({ identifier: 'HOF999', password: 'TestPassword@123' });
 
-      const token = loginRes.body.token;
+      let token = loginRes.body.token;
+      if (loginRes.body.mfaRequired && loginRes.body.challengeToken) {
+        const otpCode = testEmailOutbox.getLatestMessage()!.token;
+        const verifyRes = await request(app.server)
+          .post('/api/auth/mfa/verify')
+          .send({
+            challengeToken: loginRes.body.challengeToken,
+            code: otpCode,
+          });
+        token = verifyRes.body.token;
+      }
 
       // Update student email
       const updateRes = await request(app.server)

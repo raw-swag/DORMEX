@@ -474,11 +474,24 @@ export function resolveAuthoritativeActor(rows: UserRoleRecord[]): AuthActor {
   };
 }
 
+export const ADMINISTRATIVE_ROLES: SystemRole[] = [
+  'SUPER_ADMIN',
+  'CHIEF_WARDEN',
+  'WARDEN',
+  'DEPUTY_WARDEN',
+  'HOSTEL_OFFICE',
+  'PROCTOR',
+];
+
+export function isAdministrativeRole(role: string): boolean {
+  return ADMINISTRATIVE_ROLES.includes(role as SystemRole);
+}
+
 export function isPrivilegedRole(role: string): boolean {
   return ['CHIEF_WARDEN', 'SUPER_ADMIN', 'WARDEN', 'DEPUTY_WARDEN'].includes(role);
 }
 
-export type MfaEnforcementPolicy = 'MANDATORY_TOTP' | 'TOTP_OR_EMAIL_OTP' | 'EMAIL_OTP_ONLY';
+export type MfaEnforcementPolicy = 'MANDATORY_TOTP' | 'TOTP_OR_EMAIL_OTP' | 'EMAIL_OTP_ONLY' | 'PASSWORD_ONLY';
 
 export interface RoleMfaConfig {
   policy: MfaEnforcementPolicy;
@@ -508,20 +521,20 @@ export const ROLE_MFA_POLICIES: Record<SystemRole, RoleMfaConfig> = {
     requiresStepUp: true,
   },
   HOSTEL_OFFICE: {
-    // Current active policy: TOTP_OR_EMAIL_OTP.
-    // Configurable via DORMEX_MANDATORY_TOTP_OFFICE env flag or documented institutional approval.
-    // High-consequence permissions held: student.manage, student.edit_priority, fee.verify, floor_plan.publish, cycle.publish, audit.view
+    // Administrative role: Mandatory second-factor (TOTP or Email OTP)
     policy: process.env.DORMEX_MANDATORY_TOTP_OFFICE === 'true' ? 'MANDATORY_TOTP' : 'TOTP_OR_EMAIL_OTP',
     allowEmailFallbackForRecovery: true,
     requiresStepUp: process.env.DORMEX_MANDATORY_TOTP_OFFICE === 'true',
   },
   PROCTOR: {
+    // Administrative role: Mandatory second-factor (TOTP or Email OTP)
     policy: 'TOTP_OR_EMAIL_OTP',
     allowEmailFallbackForRecovery: true,
     requiresStepUp: false,
   },
   STUDENT: {
-    policy: 'TOTP_OR_EMAIL_OTP',
+    // Ordinary student login is password-only. No OTP is required or sent during login.
+    policy: 'PASSWORD_ONLY',
     allowEmailFallbackForRecovery: true,
     requiresStepUp: false,
   },
@@ -532,7 +545,7 @@ export function getMfaPolicyForRole(role: string): RoleMfaConfig {
     return ROLE_MFA_POLICIES[role as SystemRole];
   }
   return {
-    policy: 'TOTP_OR_EMAIL_OTP',
+    policy: 'PASSWORD_ONLY',
     allowEmailFallbackForRecovery: true,
     requiresStepUp: false,
   };

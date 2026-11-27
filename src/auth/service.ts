@@ -304,7 +304,7 @@ export class AuthService {
 
     testEmailOutbox.setLastDeliveryOutcome(internalOutcome);
 
-    if (process.env.NODE_ENV === 'test') {
+    if (process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST)) {
       testEmailOutbox.record({
         to: user.email || user.college_id,
         subject: 'Institutional Password Reset Token (' + user.college_id + ')',
