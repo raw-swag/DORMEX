@@ -804,13 +804,30 @@ export async function runMigrations(db: DatabaseService): Promise<void> {
     // Ignore if already present
   }
 
-  // Ensure allocation_cycles waiting room capacity columns exist (Migration 057)
+  // Ensure allocation_cycles waiting room capacity & priority window columns exist (Migration 057 & 058)
   try {
     await db.query(`ALTER TABLE allocation_cycles ADD COLUMN IF NOT EXISTS max_admitted_capacity INT NOT NULL DEFAULT 20`);
     await db.query(`ALTER TABLE allocation_cycles ADD COLUMN IF NOT EXISTS standard_admission_capacity INT NOT NULL DEFAULT 15`);
     await db.query(`ALTER TABLE allocation_cycles ADD COLUMN IF NOT EXISTS reserved_priority_capacity INT NOT NULL DEFAULT 5`);
+    await db.query(`ALTER TABLE allocation_cycles ADD COLUMN IF NOT EXISTS priority_window_closes_at TIMESTAMP WITH TIME ZONE DEFAULT NULL`);
   } catch (err) {
     // Ignore if already present
+  }
+
+  // Ensure Migration 062 student onboarding & identity columns exist on existing databases
+  try {
+    await db.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS profile_status TEXT NOT NULL DEFAULT 'INCOMPLETE'`);
+    await db.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS date_of_birth DATE`);
+    await db.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS student_phone TEXT`);
+    await db.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS permanent_address TEXT`);
+    await db.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS city TEXT`);
+    await db.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS state TEXT`);
+    await db.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS pincode TEXT`);
+    await db.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS onboarding_completed_at TIMESTAMP WITH TIME ZONE`);
+    await db.query(`ALTER TABLE students ADD COLUMN IF NOT EXISTS onboarding_status TEXT NOT NULL DEFAULT 'INCOMPLETE'`);
+    await db.query(`ALTER TABLE students ADD COLUMN IF NOT EXISTS previous_usn TEXT`);
+  } catch (err) {
+    // Ignore if already present or table not yet created
   }
 
   // Ensure colleges table exists and buildings has college_ref_id
@@ -831,6 +848,7 @@ export async function runMigrations(db: DatabaseService): Promise<void> {
     `);
     await db.query(`CREATE INDEX IF NOT EXISTS idx_colleges_code ON colleges (code)`);
     await db.query(`CREATE INDEX IF NOT EXISTS idx_colleges_active ON colleges (is_active)`);
+    await db.query(`ALTER TABLE buildings ADD COLUMN IF NOT EXISTS college_ref_id TEXT REFERENCES colleges(id) ON DELETE SET NULL`);
   } catch (err) {
     // Ignore if already present
   }
