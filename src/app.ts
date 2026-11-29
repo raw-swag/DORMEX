@@ -3082,6 +3082,43 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     }
   });
 
+  // 1b. Executive Safe Platform Diagnostics & Migrations: GET /api/executive/diagnostics
+  app.get('/api/executive/diagnostics', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      let appliedMigrations: any[] = [];
+      try {
+        const migRes = await database.query(
+          `SELECT id, name, applied_at FROM schema_migrations ORDER BY applied_at DESC LIMIT 25`
+        );
+        appliedMigrations = migRes.rows;
+      } catch {}
+
+      const mfaKeyConfigured = Boolean(
+        process.env.MFA_ENCRYPTION_KEY_V1 || process.env.MFA_ENCRYPTION_SECRET
+      );
+
+      return reply.send({
+        success: true,
+        diagnostics: {
+          environment: serverConfig.env,
+          databaseConfigured: Boolean(serverConfig.database.url),
+          databaseSsl: serverConfig.database.isSsl,
+          autoMigrate: serverConfig.database.autoMigrate,
+          autoSeed: serverConfig.database.autoSeed,
+          resendConfigured: Boolean(process.env.RESEND_API_KEY && !process.env.RESEND_API_KEY.includes('your_')),
+          smtpConfigured: serverConfig.smtp.isConfigured,
+          mfaEncryptionConfigured: mfaKeyConfigured,
+          allowedOriginsCount: serverConfig.corsAllowedOrigins.length,
+        },
+        appliedMigrations,
+      });
+    } catch (err: any) {
+      return reply.code(err.message?.startsWith('UNAUTHORIZED') ? 401 : 500).send({ error: err.message });
+    }
+  });
+
   // 2. Staff Management: GET /api/executive/staff
   app.get('/api/executive/staff', async (req: any, reply) => {
     try {

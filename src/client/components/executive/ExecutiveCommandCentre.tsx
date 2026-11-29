@@ -156,6 +156,22 @@ export const ExecutiveCommandCentre: React.FC = () => {
   const [newStaffPassword, setNewStaffPassword] = useState('');
   const [newStaffRole, setNewStaffRole] = useState('HOSTEL_OFFICE');
 
+  // Edit College State & Platform Diagnostics State
+  const [editingCollege, setEditingCollege] = useState<College | null>(null);
+  const [diagnostics, setDiagnostics] = useState<any>(null);
+  const [appliedMigrations, setAppliedMigrations] = useState<any[]>([]);
+
+  const fetchDiagnostics = async () => {
+    try {
+      const res = await apiFetch('/api/executive/diagnostics', {}, session);
+      if (res.ok) {
+        const data = await res.json();
+        setDiagnostics(data.diagnostics || null);
+        setAppliedMigrations(data.appliedMigrations || []);
+      }
+    } catch {}
+  };
+
   const fetchOverview = async () => {
     setLoading(true);
     try {
@@ -237,6 +253,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   useEffect(() => {
     fetchOverview();
+    fetchDiagnostics();
     fetchColleges();
     fetchStaff();
     fetchDelegations();
@@ -298,6 +315,37 @@ export const ExecutiveCommandCentre: React.FC = () => {
         fetchColleges();
       } else {
         setActionMessage({ type: 'error', text: data.error || 'Failed to update college status.' });
+      }
+    } catch (e: any) {
+      setActionMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  const handleUpdateCollege = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCollege) return;
+    setActionMessage(null);
+    try {
+      const res = await apiFetch(`/api/executive/colleges/${editingCollege.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: editingCollege.code,
+          name: editingCollege.name,
+          domain: editingCollege.domain || null,
+          city: editingCollege.city,
+          state: editingCollege.state,
+          chiefWardenUserId: editingCollege.chief_warden_user_id || null,
+          isActive: editingCollege.is_active,
+        }),
+      }, session);
+      const data = await res.json();
+      if (res.ok) {
+        setActionMessage({ type: 'success', text: `Updated ${data.college.name} (${data.college.code}).` });
+        setEditingCollege(null);
+        fetchColleges();
+      } else {
+        setActionMessage({ type: 'error', text: data.error || 'Failed to update college.' });
       }
     } catch (e: any) {
       setActionMessage({ type: 'error', text: e.message });
@@ -699,6 +747,91 @@ export const ExecutiveCommandCentre: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Platform & Environment Diagnostics + Applied Migrations */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6">
+            <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-6 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-sm text-[#203653] dark:text-white">Platform &amp; Environment Diagnostics</h3>
+                  <p className="text-xs text-stone-500">Live server runtime &amp; integration readiness (non-secret)</p>
+                </div>
+                <button
+                  onClick={() => fetchDiagnostics()}
+                  className="px-3 py-1.5 text-xs font-semibold border border-stone-200 dark:border-stone-700 rounded-lg hover:bg-stone-50 dark:hover:bg-stone-800"
+                >
+                  Refresh
+                </button>
+              </div>
+              {diagnostics ? (
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 flex justify-between items-center">
+                    <span className="text-stone-500">Environment</span>
+                    <span className="font-mono font-bold uppercase text-[#203653] dark:text-white">{String(diagnostics.environment ?? 'unknown')}</span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 flex justify-between items-center">
+                    <span className="text-stone-500">PostgreSQL</span>
+                    <span className={`font-bold ${diagnostics.databaseConfigured ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      {diagnostics.databaseConfigured ? (diagnostics.databaseSsl ? 'Configured (SSL)' : 'Configured') : 'Missing'}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 flex justify-between items-center">
+                    <span className="text-stone-500">Auto-Migrate / Seed</span>
+                    <span className="font-mono font-semibold text-stone-700 dark:text-stone-200">
+                      {diagnostics.autoMigrate ? 'ON' : 'OFF'} / {diagnostics.autoSeed ? 'ON' : 'OFF'}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 flex justify-between items-center">
+                    <span className="text-stone-500">Email (Resend / SMTP)</span>
+                    <span className="font-semibold text-stone-700 dark:text-stone-200">
+                      {diagnostics.resendConfigured ? 'Resend' : diagnostics.smtpConfigured ? 'SMTP' : 'Not set'}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 flex justify-between items-center">
+                    <span className="text-stone-500">MFA Encryption</span>
+                    <span className={`font-bold ${diagnostics.mfaEncryptionConfigured ? 'text-emerald-600' : 'text-amber-600'}`}>
+                      {diagnostics.mfaEncryptionConfigured ? 'Ready' : 'Not Configured'}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 flex justify-between items-center">
+                    <span className="text-stone-500">CORS Origins</span>
+                    <span className="font-mono font-bold text-stone-700 dark:text-stone-200">{Number(diagnostics.allowedOriginsCount ?? 0)}</span>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-stone-500">Diagnostics unavailable or loading...</p>
+              )}
+            </div>
+
+            <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-6 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-sm text-[#203653] dark:text-white">Applied Schema Migrations</h3>
+                  <p className="text-xs text-stone-500">Latest 25 PostgreSQL migrations in schema_migrations</p>
+                </div>
+                <span className="px-2.5 py-1 text-[11px] font-mono font-bold rounded-full bg-[#2C8279]/10 text-[#2C8279]">
+                  {appliedMigrations.length} shown
+                </span>
+              </div>
+              {appliedMigrations.length > 0 ? (
+                <div className="max-h-52 overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800 border border-stone-100 dark:border-stone-800 rounded-xl">
+                  {appliedMigrations.map((m) => (
+                    <div key={m.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                      <div className="min-w-0 pr-2">
+                        <span className="font-mono font-semibold text-[#203653] dark:text-stone-200 block truncate">{m.name}</span>
+                        <span className="font-mono text-[10px] text-stone-400">{m.id}</span>
+                      </div>
+                      <span className="text-[10px] text-stone-500 whitespace-nowrap">
+                        {m.applied_at ? new Date(m.applied_at).toLocaleString() : '—'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-stone-500">No migration records returned.</p>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -782,14 +915,19 @@ export const ExecutiveCommandCentre: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">Initial Chief Warden ID (Optional)</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. usr_admin"
+                  <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">Chief Warden / Super Admin (Optional)</label>
+                  <select
                     value={newCollegeChiefWarden}
                     onChange={(e) => setNewCollegeChiefWarden(e.target.value)}
-                    className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg"
-                  />
+                    className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg bg-white dark:bg-stone-900"
+                  >
+                    <option value="">Unassigned</option>
+                    {staffList.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.full_name} ({s.college_id} · {s.role})
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="md:col-span-3 flex justify-end gap-2 pt-2">
                   <button
@@ -804,6 +942,100 @@ export const ExecutiveCommandCentre: React.FC = () => {
                     className="px-4 py-2 bg-[#2C8279] text-white font-semibold rounded-lg hover:bg-[#256e66]"
                   >
                     Save &amp; Register Institution
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {editingCollege && (
+            <div className="bg-white dark:bg-stone-900 border border-[#203653]/30 rounded-2xl p-6 shadow-md space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-bold text-sm text-[#203653] dark:text-white">
+                  Edit Institution: {editingCollege.name} ({editingCollege.code})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setEditingCollege(null)}
+                  className="text-xs font-semibold text-stone-500 hover:text-stone-800"
+                >
+                  Close
+                </button>
+              </div>
+              <form onSubmit={handleUpdateCollege} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
+                <div>
+                  <label className="block text-xs font-semibold text-stone-500 mb-1">Institution Name</label>
+                  <input
+                    required
+                    value={editingCollege.name}
+                    onChange={(e) => setEditingCollege({ ...editingCollege, name: e.target.value })}
+                    className="w-full px-3 py-2 border border-stone-200 dark:border-stone-700 rounded-lg bg-stone-50 dark:bg-stone-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-stone-500 mb-1">Institutional Domain</label>
+                  <input
+                    value={editingCollege.domain || ''}
+                    onChange={(e) => setEditingCollege({ ...editingCollege, domain: e.target.value })}
+                    placeholder="e.g. sit.ac.in"
+                    className="w-full px-3 py-2 border border-stone-200 dark:border-stone-700 rounded-lg bg-stone-50 dark:bg-stone-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-stone-500 mb-1">Chief Warden</label>
+                  <select
+                    value={editingCollege.chief_warden_user_id || ''}
+                    onChange={(e) => setEditingCollege({ ...editingCollege, chief_warden_user_id: e.target.value })}
+                    className="w-full px-3 py-2 border border-stone-200 dark:border-stone-700 rounded-lg bg-stone-50 dark:bg-stone-800"
+                  >
+                    <option value="">Unassigned</option>
+                    {staffList.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.full_name} ({s.role} · {s.id})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-stone-500 mb-1">City</label>
+                  <input
+                    value={editingCollege.city || ''}
+                    onChange={(e) => setEditingCollege({ ...editingCollege, city: e.target.value })}
+                    className="w-full px-3 py-2 border border-stone-200 dark:border-stone-700 rounded-lg bg-stone-50 dark:bg-stone-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-stone-500 mb-1">State</label>
+                  <input
+                    value={editingCollege.state || ''}
+                    onChange={(e) => setEditingCollege({ ...editingCollege, state: e.target.value })}
+                    className="w-full px-3 py-2 border border-stone-200 dark:border-stone-700 rounded-lg bg-stone-50 dark:bg-stone-800"
+                  />
+                </div>
+                <div className="flex items-end pb-2">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-stone-700 dark:text-stone-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editingCollege.is_active}
+                      onChange={(e) => setEditingCollege({ ...editingCollege, is_active: e.target.checked })}
+                      className="rounded border-stone-300"
+                    />
+                    Institution Active
+                  </label>
+                </div>
+                <div className="md:col-span-2 lg:col-span-3 flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingCollege(null)}
+                    className="px-4 py-2 border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 font-semibold rounded-lg hover:bg-stone-100"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 bg-[#203653] text-white font-semibold rounded-lg hover:bg-[#182940]"
+                  >
+                    Save Changes
                   </button>
                 </div>
               </form>
@@ -850,12 +1082,20 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
                 <div className="pt-2 border-t border-stone-100 dark:border-stone-800 flex justify-between items-center text-xs">
                   <span className="text-[10px] text-stone-400">Created {new Date(c.created_at).toLocaleDateString()}</span>
-                  <button
-                    onClick={() => handleToggleCollegeActive(c)}
-                    className="text-stone-500 hover:text-[#203653] font-semibold text-xs"
-                  >
-                    {c.is_active ? 'Deactivate' : 'Activate'}
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      onClick={() => setEditingCollege(c)}
+                      className="text-[#2C8279] hover:text-[#203653] font-semibold text-xs"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => handleToggleCollegeActive(c)}
+                      className="text-stone-500 hover:text-[#203653] font-semibold text-xs"
+                    >
+                      {c.is_active ? 'Deactivate' : 'Activate'}
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
