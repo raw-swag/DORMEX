@@ -113,11 +113,14 @@ interface Backup {
 
 export const ExecutiveCommandCentre: React.FC = () => {
   const { session } = useAuth();
-  const [activeTab, setActiveTab] = useState<'overview' | 'colleges' | 'staff' | 'delegations' | 'database' | 'settings' | 'emergency'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'colleges' | 'logs' | 'staff' | 'delegations' | 'database' | 'settings' | 'emergency'>('overview');
   
   // Data States
-  const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
+  const [metrics, setMetrics] = useState<(OverviewMetrics & { totalInstitutions?: number; activeInstitutions?: number; openIncidents?: number; auditLogsLast24h?: number }) | null>(null);
   const [colleges, setColleges] = useState<College[]>([]);
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [incidents, setIncidents] = useState<any[]>([]);
+  const [logSearch, setLogSearch] = useState('');
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [delegations, setDelegations] = useState<Delegation[]>([]);
   const [tables, setTables] = useState<TableSummary[]>([]);
@@ -267,10 +270,23 @@ export const ExecutiveCommandCentre: React.FC = () => {
     } catch {}
   };
 
+  const fetchLogs = async (search?: string) => {
+    try {
+      const q = search && search.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
+      const res = await execFetch(`/api/executive/logs${q}`);
+      if (res.ok) {
+        const data = await res.json();
+        setAuditLogs(data.auditLogs || []);
+        setIncidents(data.incidents || []);
+      }
+    } catch {}
+  };
+
   useEffect(() => {
     fetchOverview();
     fetchDiagnostics();
     fetchColleges();
+    fetchLogs();
     fetchStaff();
     fetchDelegations();
     fetchDatabaseTables();
@@ -637,12 +653,13 @@ export const ExecutiveCommandCentre: React.FC = () => {
       {/* Sub-Navigation Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-stone-200 dark:border-stone-800">
         {[
-          { id: 'overview', label: 'Executive Overview', icon: Activity },
-          { id: 'colleges', label: 'Colleges & Institutions', icon: Building2 },
-          { id: 'staff', label: 'Staff Management', icon: Users },
+          { id: 'overview', label: 'Provider Overview', icon: Activity },
+          { id: 'colleges', label: 'Institutions & Tenants', icon: Building2 },
+          { id: 'logs', label: 'App Logs & Audit', icon: FileText },
+          { id: 'staff', label: 'Staff Directory', icon: Users },
           { id: 'delegations', label: 'Permission Delegation', icon: Key },
           { id: 'database', label: 'Database Studio', icon: Database },
-          { id: 'settings', label: 'Institutional Settings', icon: Settings },
+          { id: 'settings', label: 'Platform Settings', icon: Settings },
           { id: 'emergency', label: 'Emergency Controls', icon: AlertOctagon },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -669,22 +686,22 @@ export const ExecutiveCommandCentre: React.FC = () => {
         <div className="space-y-6">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 rounded-xl">
-              <span className="text-xs font-medium text-stone-500">Student Residents</span>
+              <span className="text-xs font-medium text-stone-500">Registered Institutions</span>
               <p className="text-2xl font-bold text-[#203653] dark:text-white mt-1">
-                {metrics?.totalStudents ?? '...'}
+                {metrics?.totalInstitutions ?? colleges.length}
               </p>
               <span className="text-[11px] text-emerald-600 font-medium">
-                {metrics?.eligibleStudents ?? 0} Eligible for Allocation
+                {metrics?.activeInstitutions ?? colleges.filter((c) => c.is_active).length} Active Isolated Tenants
               </span>
             </div>
 
             <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-4 rounded-xl">
-              <span className="text-xs font-medium text-stone-500">Bed Occupancy</span>
+              <span className="text-xs font-medium text-stone-500">Platform Students</span>
               <p className="text-2xl font-bold text-[#203653] dark:text-white mt-1">
-                {metrics?.occupancyRatePercent ?? 0}%
+                {metrics?.totalStudents ?? '...'}
               </p>
-              <span className="text-[11px] text-stone-500 font-medium">
-                {metrics?.occupiedSeats ?? 0} / {metrics?.totalSeats ?? 0} Beds Occupied
+              <span className="text-[11px] text-emerald-600 font-medium">
+                {metrics?.eligibleStudents ?? 0} Eligible · {metrics?.occupancyRatePercent ?? 0}% Bed Occupancy
               </span>
             </div>
 
@@ -1181,6 +1198,85 @@ export const ExecutiveCommandCentre: React.FC = () => {
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Tab: App Logs & Audit Trail */}
+      {activeTab === 'logs' && (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-6 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-bold text-base text-[#203653] dark:text-white">Platform Audit Logs</h2>
+                <p className="text-xs text-stone-500">Latest immutable application events across all isolated institutions</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={logSearch}
+                  onChange={(e) => setLogSearch(e.target.value)}
+                  placeholder="Filter by action, actor, or target..."
+                  className="px-3 py-1.5 text-xs border border-stone-200 dark:border-stone-700 rounded-lg bg-stone-50 dark:bg-stone-800"
+                />
+                <button
+                  onClick={() => fetchLogs(logSearch)}
+                  className="px-3 py-1.5 text-xs font-semibold bg-[#203653] text-white rounded-lg hover:bg-[#182940]"
+                >
+                  Search / Refresh
+                </button>
+              </div>
+            </div>
+
+            {auditLogs.length > 0 ? (
+              <div className="max-h-96 overflow-y-auto divide-y divide-stone-100 dark:divide-stone-800 border border-stone-100 dark:border-stone-800 rounded-xl">
+                {auditLogs.map((log) => (
+                  <div key={log.id} className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono font-bold text-[#203653] dark:text-[#63D6C6]">{log.action}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 font-mono text-[10px] text-stone-600 dark:text-stone-300">
+                          {log.target_type}: {log.target_id}
+                        </span>
+                        <span className="text-[11px] text-stone-500">by {log.actor_id}</span>
+                      </div>
+                      {log.reason && <p className="text-stone-600 dark:text-stone-400 truncate">{log.reason}</p>}
+                    </div>
+                    <span className="text-[10px] font-mono text-stone-400 whitespace-nowrap">
+                      {log.created_at ? new Date(log.created_at).toLocaleString() : '—'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-stone-500">No audit log entries matched your filter.</p>
+            )}
+          </div>
+
+          <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-6 shadow-sm space-y-4">
+            <h2 className="font-bold text-base text-[#203653] dark:text-white">System Incidents &amp; Emergency Events</h2>
+            {incidents.length > 0 ? (
+              <div className="divide-y divide-stone-100 dark:divide-stone-800 border border-stone-100 dark:border-stone-800 rounded-xl">
+                {incidents.map((inc) => (
+                  <div key={inc.id} className="px-4 py-3 flex items-start justify-between gap-3 text-xs">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">{inc.severity}</span>
+                        <span className="font-mono font-bold text-[#203653] dark:text-white">{inc.incident_type}</span>
+                        <span className="text-stone-400">({inc.affected_module})</span>
+                      </div>
+                      <p className="text-stone-600 dark:text-stone-300">{inc.description}</p>
+                      <p className="text-[11px] text-stone-500">Action: {inc.action_taken}</p>
+                    </div>
+                    <span className="text-[10px] font-mono text-stone-400 whitespace-nowrap">
+                      {inc.created_at ? new Date(inc.created_at).toLocaleString() : '—'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-stone-500">No system incidents recorded.</p>
+            )}
           </div>
         </div>
       )}

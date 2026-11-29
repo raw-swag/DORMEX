@@ -304,7 +304,9 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     // 5. Canonical database actor lookup and mapping
     // Load live role, active appointment, and building binding directly from database
     const userRes = await database.query(
-      `SELECT u.id, u.college_id, u.full_name, u.session_version, u.is_active, r.name as role_name, ur.scope_type, ur.scope_id, sp.id as profile_id,
+      `SELECT u.id, u.college_id, u.college_ref_id, u.full_name, u.session_version, u.is_active,
+              col.is_active as college_is_active,
+              r.name as role_name, ur.scope_type, ur.scope_id, sp.id as profile_id,
               st.usn as student_usn,
               COALESCE(wa.id, da.id) as active_appointment_id,
               COALESCE(wa.appointment_status, da.appointment_status) as active_appointment_status,
@@ -312,6 +314,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
        FROM users u
        JOIN user_roles ur ON u.id = ur.user_id
        JOIN roles r ON ur.role_id = r.id
+       LEFT JOIN colleges col ON u.college_ref_id = col.id
        LEFT JOIN student_profiles sp ON u.id = sp.user_id
        LEFT JOIN students st ON u.id = st.user_id
        LEFT JOIN warden_appointments wa ON u.id = wa.user_id AND wa.appointment_status = 'ACTIVE'
@@ -327,6 +330,9 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     const firstRow = userRes.rows[0];
     if (firstRow.is_active === false) {
       throw new Error('UNAUTHORIZED: Account is deactivated');
+    }
+    if (firstRow.college_ref_id && firstRow.college_is_active === false) {
+      throw new Error('FORBIDDEN: INSTITUTION_SUSPENDED: This institution is currently suspended by the platform provider.');
     }
     if (tokenVer !== undefined && firstRow.session_version !== undefined && tokenVer !== Number(firstRow.session_version)) {
       throw new Error('UNAUTHORIZED: Session revoked. Please log in again.');
@@ -1435,9 +1441,11 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     let studentYear: number | null = null;
     let studentBranch: string | null = null;
     let studentGender: string | null = null;
+    let callerCollegeRefId: string | null = null;
 
     try {
       const actor = await extractActor(req);
+      callerCollegeRefId = actor.college_ref_id || null;
       if (actor && actor.role === 'STUDENT') {
         const stuRes = await database.query(
           `SELECT sp.academic_year, sp.gender, sp.college_id, st.usn, st.branch, st.academic_year as st_year, st.gender as st_gender
@@ -1458,7 +1466,14 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       // Unauthenticated or administrative caller
     }
 
-    const res = await database.query(`SELECT * FROM buildings WHERE is_active = TRUE ORDER BY code ASC`);
+    const res = callerCollegeRefId
+      ? await database.query(
+          callerCollegeRefId === 'col_sit_tumakuru'
+            ? `SELECT * FROM buildings WHERE is_active = TRUE AND (college_ref_id = $1 OR college_ref_id IS NULL) ORDER BY code ASC`
+            : `SELECT * FROM buildings WHERE is_active = TRUE AND college_ref_id = $1 ORDER BY code ASC`,
+          [callerCollegeRefId]
+        )
+      : await database.query(`SELECT * FROM buildings WHERE is_active = TRUE ORDER BY code ASC`);
     const allBuildings = res.rows;
 
     // If caller is an authenticated student, filter/annotate eligible buildings
@@ -1508,10 +1523,20 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       const isActive = status === 'ACTIVE';
 
       await database.query(
-        `INSERT INTO buildings (id, code, name, gender_designation, total_floors, lifecycle_status, proposed_by, is_active)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO buildings (id, code, name, gender_designation, total_floors, lifecycle_status, proposed_by, is_active, college_ref_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (code) DO NOTHING`,
-        [buildingId, code.toUpperCase(), name, gender_designation, total_floors || 4, status, actor.id, isActive]
+        [
+          buildingId,
+          code.toUpperCase(),
+          name,
+          gender_designation,
+          total_floors || 4,
+          status,
+          actor.id,
+          isActive,
+          actor.college_ref_id || 'col_sit_tumakuru',
+        ]
       );
 
       return reply.code(201).send({
@@ -1635,9 +1660,11 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   app.get('/api/allocation-cycles', async (req: any) => {
     let studentYear: number | undefined;
     let studentQuota: string | undefined;
+    let callerCollegeRefId: string | null = null;
 
     try {
       const actor = await extractActor(req);
+      callerCollegeRefId = actor.college_ref_id || null;
       if (actor && actor.role === 'STUDENT' && actor.student_profile_id) {
         // Authoritative: Derive academic cohort strictly from authenticated student profile
         const stuRes = await database.query(
@@ -1653,14 +1680,20 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       // Unauthenticated or administrative caller
     }
 
+    const tenantClause = callerCollegeRefId
+      ? callerCollegeRefId === 'col_sit_tumakuru'
+        ? ` AND (ac.college_ref_id = $3 OR ac.college_ref_id IS NULL)`
+        : ` AND ac.college_ref_id = $3`
+      : '';
+
     // For student callers, strictly use database profile cohort; ignore untrusted client query params
     if (studentYear !== undefined && studentQuota !== undefined) {
       const res = await database.query(
         `SELECT DISTINCT ac.*
          FROM allocation_cycles ac
          JOIN allocation_pools ap ON ac.id = ap.cycle_id
-         WHERE ap.academic_year = $1 AND ap.quota_category = $2 AND ap.is_active = TRUE`,
-        [studentYear, studentQuota]
+         WHERE ap.academic_year = $1 AND ap.quota_category = $2 AND ap.is_active = TRUE${tenantClause}`,
+        callerCollegeRefId ? [studentYear, studentQuota, callerCollegeRefId] : [studentYear, studentQuota]
       );
 
       // Section 17C Ambiguity Resolution:
@@ -1697,9 +1730,18 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         `SELECT DISTINCT ac.*
          FROM allocation_cycles ac
          JOIN allocation_pools ap ON ac.id = ap.cycle_id
-         WHERE ap.academic_year = $1 AND ap.quota_category = $2 AND ap.is_active = TRUE
+         WHERE ap.academic_year = $1 AND ap.quota_category = $2 AND ap.is_active = TRUE${tenantClause}
          ORDER BY ac.created_at DESC`,
-        [parseInt(academicYear, 10), quota]
+        callerCollegeRefId ? [parseInt(academicYear, 10), quota, callerCollegeRefId] : [parseInt(academicYear, 10), quota]
+      );
+      return res.rows;
+    }
+    if (callerCollegeRefId) {
+      const res = await database.query(
+        callerCollegeRefId === 'col_sit_tumakuru'
+          ? `SELECT * FROM allocation_cycles WHERE college_ref_id = $1 OR college_ref_id IS NULL ORDER BY created_at DESC`
+          : `SELECT * FROM allocation_cycles WHERE college_ref_id = $1 ORDER BY created_at DESC`,
+        [callerCollegeRefId]
       );
       return res.rows;
     }
@@ -3250,6 +3292,20 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       if (!actor) return;
       const metrics = await executiveService.getSystemOverview();
       return reply.send({ success: true, metrics });
+    } catch (err: any) {
+      return reply.code(err.message?.startsWith('UNAUTHORIZED') ? 401 : 500).send({ error: err.message });
+    }
+  });
+
+  // 1a. Executive Platform Logs & System Incidents: GET /api/executive/logs
+  app.get('/api/executive/logs', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const search = typeof req.query?.search === 'string' ? req.query.search : undefined;
+      const limit = req.query?.limit ? parseInt(String(req.query.limit), 10) : 100;
+      const logs = await executiveService.getPlatformLogs(search, isNaN(limit) ? 100 : limit);
+      return reply.send({ success: true, ...logs });
     } catch (err: any) {
       return reply.code(err.message?.startsWith('UNAUTHORIZED') ? 401 : 500).send({ error: err.message });
     }

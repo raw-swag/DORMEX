@@ -372,6 +372,15 @@ export class StudentRegistryService {
     `;
     const params: any[] = [];
 
+    if (actor.college_ref_id) {
+      params.push(actor.college_ref_id);
+      if (actor.college_ref_id === 'col_sit_tumakuru') {
+        sql += ` AND (u.college_ref_id = $${params.length} OR u.college_ref_id IS NULL)`;
+      } else {
+        sql += ` AND u.college_ref_id = $${params.length}`;
+      }
+    }
+
     if (filters?.academicYear) {
       params.push(filters.academicYear);
       sql += ` AND sp.academic_year = $${params.length}`;

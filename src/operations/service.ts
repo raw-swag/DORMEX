@@ -42,9 +42,18 @@ export class OperationsService {
     const complaintId = `cmp_${Date.now()}_${Math.random().toString(36).substring(7)}`;
 
     await this.db.query(
-      `INSERT INTO complaints (id, type, building_id, room_id, author_id, title, description, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'OPEN')`,
-      [complaintId, input.type, input.building_id, input.room_id || null, actor.id, input.title, input.description]
+      `INSERT INTO complaints (id, type, building_id, room_id, author_id, title, description, status, college_ref_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'OPEN', $8)`,
+      [
+        complaintId,
+        input.type,
+        input.building_id,
+        input.room_id || null,
+        actor.id,
+        input.title,
+        input.description,
+        actor.college_ref_id || 'col_sit_tumakuru',
+      ]
     );
 
     if (input.type === 'PUBLIC') {
@@ -97,21 +106,27 @@ export class OperationsService {
   async listComplaints(actor: AuthActor, buildingId?: string) {
     if (actor.role === 'STUDENT') {
       // Students see all PUBLIC complaints (with vote counts, without voter identities or author USN)
-      // and their own PRIVATE complaints.
+      // and their own PRIVATE complaints, strictly scoped to their institution.
+      const tenantFilter = actor.college_ref_id
+        ? actor.college_ref_id === 'col_sit_tumakuru'
+          ? ` AND (c.college_ref_id = $2 OR c.college_ref_id IS NULL)`
+          : ` AND c.college_ref_id = $2`
+        : '';
       return this.db.query(
         `SELECT c.id, c.type, c.building_id, c.room_id, c.title, c.description, c.status, c.created_at,
                 COUNT(cv.id) as vote_count
          FROM complaints c
          LEFT JOIN complaint_votes cv ON c.id = cv.complaint_id
-         WHERE (c.type = 'PUBLIC' OR (c.type = 'PRIVATE' AND c.author_id = $1))
+         WHERE (c.type = 'PUBLIC' OR (c.type = 'PRIVATE' AND c.author_id = $1))${tenantFilter}
          GROUP BY c.id, c.type, c.building_id, c.room_id, c.title, c.description, c.status, c.created_at
          ORDER BY c.created_at DESC`,
-        [actor.id]
+        actor.college_ref_id ? [actor.id, actor.college_ref_id] : [actor.id]
       );
     }
 
-    // Staff view with building scope checks
+    // Staff view with building & institution scope checks
     const params: any[] = [];
+    const whereClauses: string[] = [];
     let sql = `
       SELECT c.id, c.type, c.building_id, c.room_id, c.author_id, c.title, c.description, c.status, 
              c.assigned_to, c.resolution_notes, c.created_at, c.updated_at,
@@ -125,12 +140,25 @@ export class OperationsService {
       LEFT JOIN rooms r ON c.room_id = r.id
     `;
 
+    if (actor.college_ref_id) {
+      params.push(actor.college_ref_id);
+      if (actor.college_ref_id === 'col_sit_tumakuru') {
+        whereClauses.push(`(c.college_ref_id = $${params.length} OR c.college_ref_id IS NULL)`);
+      } else {
+        whereClauses.push(`c.college_ref_id = $${params.length}`);
+      }
+    }
+
     if (['WARDEN', 'DEPUTY_WARDEN'].includes(actor.role) && actor.scope_type === 'BUILDING' && actor.scope_id) {
-      sql += ` WHERE c.building_id = $1 `;
       params.push(actor.scope_id);
+      whereClauses.push(`c.building_id = $${params.length}`);
     } else if (buildingId) {
-      sql += ` WHERE c.building_id = $1 `;
       params.push(buildingId);
+      whereClauses.push(`c.building_id = $${params.length}`);
+    }
+
+    if (whereClauses.length > 0) {
+      sql += ` WHERE ` + whereClauses.join(' AND ') + ' ';
     }
 
     sql += ` GROUP BY c.id, c.type, c.building_id, c.room_id, c.author_id, c.title, c.description, c.status, c.assigned_to, c.resolution_notes, c.created_at, c.updated_at, u.full_name, u.college_id, r.room_number ORDER BY c.created_at DESC`;

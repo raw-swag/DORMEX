@@ -2,6 +2,8 @@ import { DatabaseService } from '../db/index.js';
 import crypto from 'crypto';
 
 export interface SystemOverviewMetrics {
+  totalInstitutions?: number;
+  activeInstitutions?: number;
   totalStudents: number;
   eligibleStudents: number;
   totalBuildings: number;
@@ -13,6 +15,8 @@ export interface SystemOverviewMetrics {
   openComplaints: number;
   totalStaff: number;
   activeDelegations: number;
+  openIncidents?: number;
+  auditLogsLast24h?: number;
 }
 
 export interface StaffMemberRecord {
@@ -145,7 +149,28 @@ export class ExecutiveService {
     const occupiedSeats = occupiedRes.rows[0]?.count ?? 0;
     const occupancyRatePercent = totalSeats > 0 ? Math.round((occupiedSeats / totalSeats) * 100) : 0;
 
+    let totalInstitutions = 0;
+    let activeInstitutions = 0;
+    let openIncidents = 0;
+    let auditLogsLast24h = 0;
+    try {
+      const colRes = await this.db.query(`SELECT COUNT(*)::int as total, COALESCE(SUM(CASE WHEN is_active = TRUE THEN 1 ELSE 0 END), 0)::int as active FROM colleges`);
+      totalInstitutions = colRes.rows[0]?.total ?? 0;
+      activeInstitutions = colRes.rows[0]?.active ?? 0;
+    } catch {}
+    try {
+      const incRes = await this.db.query(`SELECT COUNT(*)::int as count FROM system_incidents WHERE status = 'OPEN'`);
+      openIncidents = incRes.rows[0]?.count ?? 0;
+    } catch {}
+    try {
+      const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const audRes = await this.db.query(`SELECT COUNT(*)::int as count FROM audit_logs WHERE created_at >= $1`, [since24h]);
+      auditLogsLast24h = audRes.rows[0]?.count ?? 0;
+    } catch {}
+
     return {
+      totalInstitutions,
+      activeInstitutions,
       totalStudents: studentsRes.rows[0]?.count ?? 0,
       eligibleStudents: eligibleRes.rows[0]?.count ?? 0,
       totalBuildings: buildingsRes.rows[0]?.count ?? 0,
@@ -157,6 +182,38 @@ export class ExecutiveService {
       openComplaints: complaintsRes.rows[0]?.count ?? 0,
       totalStaff: staffRes.rows[0]?.count ?? 0,
       activeDelegations: delegationsRes.rows[0]?.count ?? 0,
+      openIncidents,
+      auditLogsLast24h,
+    };
+  }
+
+  /**
+   * Provider-level platform audit & system incident logs.
+   */
+  async getPlatformLogs(search?: string, limit: number = 100): Promise<{ auditLogs: any[]; incidents: any[] }> {
+    const safeLimit = Math.min(Math.max(limit, 1), 200);
+    const params: any[] = [];
+    let auditSql = `SELECT id, actor_id, action, target_type, target_id, reason, created_at FROM audit_logs`;
+    if (search && search.trim()) {
+      params.push(`%${search.trim()}%`);
+      auditSql += ` WHERE action ILIKE $1 OR actor_id ILIKE $1 OR target_id ILIKE $1 OR COALESCE(reason, '') ILIKE $1`;
+    }
+    params.push(safeLimit);
+    auditSql += ` ORDER BY created_at DESC LIMIT $${params.length}`;
+
+    const auditRes = await this.db.query(auditSql, params);
+    let incidents: any[] = [];
+    try {
+      const incRes = await this.db.query(
+        `SELECT id, incident_type, severity, description, affected_module, action_taken, actor_id, status, created_at
+         FROM system_incidents ORDER BY created_at DESC LIMIT 50`
+      );
+      incidents = incRes.rows;
+    } catch {}
+
+    return {
+      auditLogs: auditRes.rows,
+      incidents,
     };
   }
 
@@ -559,6 +616,10 @@ export class ExecutiveService {
       RETURNING *`,
       [collegeId, cleanCode, name.trim(), domain?.trim() || null, city.trim(), state.trim(), resolvedWardenId]
     );
+
+    if (provisionedOperator) {
+      await this.db.query(`UPDATE users SET college_ref_id = $1 WHERE id = $2`, [collegeId, provisionedOperator.id]);
+    }
 
     // Audit log
     await this.db.query(

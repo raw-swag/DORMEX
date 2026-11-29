@@ -47,6 +47,7 @@ export type PermissionAction =
 export interface AuthActor {
   id: string;
   college_id: string;
+  college_ref_id?: string | null;
   full_name?: string;
   role: SystemRole;
   scope_type: 'SYSTEM' | 'BUILDING' | 'STUDENT';
@@ -283,6 +284,7 @@ export async function canAsync(
 export interface UserRoleRecord {
   id: string;
   college_id: string;
+  college_ref_id?: string | null;
   full_name?: string;
   role_name: string;
   scope_type: string;
@@ -461,6 +463,7 @@ export function resolveAuthoritativeActor(rows: UserRoleRecord[]): AuthActor {
   return {
     id: primary.id,
     college_id: primary.college_id,
+    college_ref_id: primary.college_ref_id || null,
     full_name: primary.full_name,
     role: primary.role_name as SystemRole,
     scope_type: primary.scope_type as 'SYSTEM' | 'BUILDING' | 'STUDENT',

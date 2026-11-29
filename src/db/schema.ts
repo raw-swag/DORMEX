@@ -848,7 +848,6 @@ export async function runMigrations(db: DatabaseService): Promise<void> {
     `);
     await db.query(`CREATE INDEX IF NOT EXISTS idx_colleges_code ON colleges (code)`);
     await db.query(`CREATE INDEX IF NOT EXISTS idx_colleges_active ON colleges (is_active)`);
-    await db.query(`ALTER TABLE buildings ADD COLUMN IF NOT EXISTS college_ref_id TEXT REFERENCES colleges(id) ON DELETE SET NULL`);
   } catch (err) {
     // Ignore if already present
   }
@@ -868,6 +867,16 @@ export async function runMigrations(db: DatabaseService): Promise<void> {
         throw err;
       }
     }
+  }
+
+  // Ensure multi-tenant college_ref_id columns exist after base tables are created
+  for (const tbl of ['buildings', 'users', 'students', 'allocation_cycles', 'complaints']) {
+    try {
+      await db.query(`ALTER TABLE ${tbl} ADD COLUMN IF NOT EXISTS college_ref_id TEXT REFERENCES colleges(id) ON DELETE SET NULL`);
+    } catch {}
+    try {
+      await db.query(`UPDATE ${tbl} SET college_ref_id = 'col_sit_tumakuru' WHERE college_ref_id IS NULL AND EXISTS (SELECT 1 FROM colleges WHERE id = 'col_sit_tumakuru')`);
+    } catch {}
   }
 
   // Ensure exactly two predefined slots exist in device_registration_slots

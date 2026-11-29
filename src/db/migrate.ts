@@ -396,6 +396,32 @@ export const MIGRATION_MANIFESTS: MigrationManifest[] = [
       }
     },
   },
+  {
+    id: '20261129_014_multi_tenant_isolation',
+    name: '064_multi_tenant_isolation',
+    tables: [],
+    customChecks: async (client) => {
+      const tables = ['users', 'students', 'allocation_cycles', 'complaints'];
+      for (const tbl of tables) {
+        try {
+          await client.query(`ALTER TABLE ${tbl} ADD COLUMN IF NOT EXISTS college_ref_id TEXT REFERENCES colleges(id) ON DELETE SET NULL`);
+        } catch {}
+      }
+      try {
+        await client.query(`CREATE INDEX IF NOT EXISTS idx_users_college_ref ON users (college_ref_id)`);
+        await client.query(`CREATE INDEX IF NOT EXISTS idx_students_college_ref ON students (college_ref_id)`);
+        await client.query(`CREATE INDEX IF NOT EXISTS idx_cycles_college_ref ON allocation_cycles (college_ref_id)`);
+        await client.query(`CREATE INDEX IF NOT EXISTS idx_complaints_college_ref ON complaints (college_ref_id)`);
+      } catch {}
+      for (const tbl of ['users', 'students', 'allocation_cycles', 'complaints', 'buildings']) {
+        try {
+          await client.query(
+            `UPDATE ${tbl} SET college_ref_id = 'col_sit_tumakuru' WHERE college_ref_id IS NULL AND EXISTS (SELECT 1 FROM colleges WHERE id = 'col_sit_tumakuru')`
+          );
+        } catch {}
+      }
+    },
+  },
 ];
 
 export const REGISTERED_MIGRATIONS = MIGRATION_MANIFESTS.map((m) => ({ id: m.id, name: m.name }));

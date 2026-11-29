@@ -204,4 +204,74 @@ describe('Executive Platform & College Multi-Tenant Management', () => {
     expect(createData.college.code).toBe(apiTestCode);
     expect(createData.college.chief_warden_college_id).toBe(opId);
   });
+
+  it('enforces complete tenant isolation for newly created institutions and exposes provider logs', async () => {
+    const suffix = Date.now().toString().slice(-4);
+    const isoCode = `ISO_${suffix}`;
+    const opId = `OP-ISO-${suffix}`;
+
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/executive/colleges',
+      headers: { authorization: `Bearer ${execToken}` },
+      payload: {
+        code: isoCode,
+        name: 'Isolated Institute of Tech',
+        domain: `iso${suffix}.edu`,
+        city: 'Mysuru',
+        state: 'Karnataka',
+        operatorId: opId,
+        operatorName: 'ISO Chief Warden',
+        operatorEmail: `op.${suffix}@iso${suffix}.edu`,
+        operatorPassword: 'IsoPassword#2026',
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const isoCollege = JSON.parse(createRes.body).college;
+
+    // Platform Executive can inspect provider logs
+    const logsRes = await app.inject({
+      method: 'GET',
+      url: '/api/executive/logs?search=COLLEGE_CREATED',
+      headers: { authorization: `Bearer ${execToken}` },
+    });
+    expect(logsRes.statusCode).toBe(200);
+    const logsData = JSON.parse(logsRes.body);
+    expect(logsData.success).toBe(true);
+    expect(Array.isArray(logsData.auditLogs)).toBe(true);
+    expect(logsData.auditLogs.some((l: any) => l.target_id === isoCollege.id)).toBe(true);
+
+    // Issue institutional JWT for the new institution's Operator ID
+    const opToken = (app as any).jwt.sign({
+      sub: isoCollege.chief_warden_user_id,
+      role: 'CHIEF_WARDEN',
+      mfa_level: 'TOTP',
+      ver: 1,
+    });
+
+    // Operator cannot access /api/executive/logs
+    const execDenied = await app.inject({
+      method: 'GET',
+      url: '/api/executive/logs',
+      headers: { authorization: `Bearer ${opToken}` },
+    });
+    expect(execDenied.statusCode).toBe(403);
+
+    // Operator sees ZERO of SIT's buildings, allocation cycles, students, or complaints
+    const [bRes, cRes, sRes, cmpRes] = await Promise.all([
+      app.inject({ method: 'GET', url: '/api/buildings', headers: { authorization: `Bearer ${opToken}` } }),
+      app.inject({ method: 'GET', url: '/api/allocation-cycles', headers: { authorization: `Bearer ${opToken}` } }),
+      app.inject({ method: 'GET', url: '/api/students', headers: { authorization: `Bearer ${opToken}` } }),
+      app.inject({ method: 'GET', url: '/api/complaints', headers: { authorization: `Bearer ${opToken}` } }),
+    ]);
+
+    expect(bRes.statusCode).toBe(200);
+    expect(JSON.parse(bRes.body)).toEqual([]);
+    expect(cRes.statusCode).toBe(200);
+    expect(JSON.parse(cRes.body)).toEqual([]);
+    expect(sRes.statusCode).toBe(200);
+    expect(JSON.parse(sRes.body)).toEqual([]);
+    expect(cmpRes.statusCode).toBe(200);
+    expect(JSON.parse(cmpRes.body)).toEqual([]);
+  });
 });
