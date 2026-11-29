@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Modernized Institutional README**:
+  - Restructured [README.md](./README.md) into an institutional-grade documentation suite covering the multi-tenant architecture, server-authoritative turn engine, 4 distinct operational portals (Student, Admin/Warden, Hostel Office, Executive), interactive floor plan geometry editor, role-based access invariants, quick start commands, and pilot deployment workflows.
 - **Multi-College Multi-Tenant Management & Platform Executive Console (`/executive`)**:
   - **Multi-Tenant Colleges Hierarchy**: Created `colleges` relational table (Migration 063) with institutional code, name, official domain, city, state, active status, and optional `chief_warden_user_id` linkage. Added optional `college_ref_id` foreign key on `buildings` for modular multi-campus association without disrupting single-institution deployments.
   - **Direct URL Deep-Linking (`/executive`)**: Configured `src/client/App.tsx` and Fastify static routing to capture `/executive` directly on page load and deep-links, routing platform developers and executives straight to the Executive Console.
