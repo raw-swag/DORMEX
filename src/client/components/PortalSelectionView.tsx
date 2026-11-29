@@ -32,7 +32,13 @@ export const PortalSelectionView: React.FC = () => {
     clearMfaChallenge 
   } = useAuth();
 
-  const [selectedPortal, setSelectedPortal] = useState<'STUDENT' | 'ADMIN' | 'HOSTEL_OFFICE'>('STUDENT');
+  const isExecutiveRoute =
+    typeof window !== 'undefined' &&
+    (window.location.pathname === '/executive' || window.location.pathname.startsWith('/executive/'));
+
+  const [selectedPortal, setSelectedPortal] = useState<'STUDENT' | 'ADMIN' | 'HOSTEL_OFFICE'>(
+    isExecutiveRoute ? 'ADMIN' : 'STUDENT'
+  );
   const [authIdInput, setAuthIdInput] = useState<string>('');
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
@@ -44,7 +50,9 @@ export const PortalSelectionView: React.FC = () => {
   const [authIdError, setAuthIdError] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState<boolean>(false);
-  const [roleAnnouncement, setRoleAnnouncement] = useState<string>('Student portal selected');
+  const [roleAnnouncement, setRoleAnnouncement] = useState<string>(
+    isExecutiveRoute ? 'Executive Command Centre portal selected' : 'Student portal selected'
+  );
 
   // Modals
   const [showRecoveryModal, setShowRecoveryModal] = useState<boolean>(false);
@@ -278,6 +286,28 @@ export const PortalSelectionView: React.FC = () => {
 
           {/* Right Column: Focused Institutional Sign In Card */}
           <div className="lg:col-span-7 max-w-xl mx-auto w-full">
+            {isExecutiveRoute && (
+              <div className="mb-4 p-4 rounded-2xl bg-[#203653] text-white border border-[#2C8279]/50 shadow-md flex items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 text-[10px] font-mono font-bold uppercase tracking-wider bg-[#2C8279] rounded">
+                      /executive
+                    </span>
+                    <span className="text-xs font-bold">Executive &amp; Developer Console</span>
+                  </div>
+                  <p className="text-[11px] text-slate-200 mt-1">
+                    Sign in with a Chief Warden or Super Admin account to manage colleges, staff, diagnostics, and platform settings.
+                  </p>
+                </div>
+                <a
+                  href="/"
+                  className="shrink-0 text-[11px] font-semibold px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition"
+                >
+                  Standard Portal
+                </a>
+              </div>
+            )}
+
             {generalError && (
               <div
                 role="alert"
