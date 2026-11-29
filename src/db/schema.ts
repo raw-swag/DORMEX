@@ -81,8 +81,22 @@ CREATE TABLE IF NOT EXISTS student_profiles (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS colleges (
+    id TEXT PRIMARY KEY,
+    code TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    domain TEXT,
+    city TEXT NOT NULL,
+    state TEXT NOT NULL,
+    chief_warden_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS buildings (
     id TEXT PRIMARY KEY,
+    college_ref_id TEXT REFERENCES colleges(id) ON DELETE SET NULL,
     code TEXT UNIQUE NOT NULL,
     name TEXT NOT NULL,
     gender_designation TEXT NOT NULL, -- 'MALE', 'FEMALE', 'COED'
@@ -669,6 +683,8 @@ CREATE TABLE IF NOT EXISTS governance_action_events (
 );
 
 -- High-performance foreign key & query acceleration indexes:
+CREATE INDEX IF NOT EXISTS idx_colleges_code ON colleges(code);
+CREATE INDEX IF NOT EXISTS idx_colleges_active ON colleges(is_active);
 CREATE INDEX IF NOT EXISTS idx_user_roles_user_id ON user_roles(user_id);
 CREATE INDEX IF NOT EXISTS idx_floors_building_id ON floors(building_id);
 CREATE INDEX IF NOT EXISTS idx_rooms_floor_id ON rooms(floor_id);
@@ -777,6 +793,28 @@ export async function runMigrations(db: DatabaseService): Promise<void> {
     await db.query(`ALTER TABLE allocation_cycles ADD COLUMN IF NOT EXISTS max_admitted_capacity INT NOT NULL DEFAULT 20`);
     await db.query(`ALTER TABLE allocation_cycles ADD COLUMN IF NOT EXISTS standard_admission_capacity INT NOT NULL DEFAULT 15`);
     await db.query(`ALTER TABLE allocation_cycles ADD COLUMN IF NOT EXISTS reserved_priority_capacity INT NOT NULL DEFAULT 5`);
+  } catch (err) {
+    // Ignore if already present
+  }
+
+  // Ensure colleges table exists and buildings has college_ref_id
+  try {
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS colleges (
+          id TEXT PRIMARY KEY,
+          code TEXT UNIQUE NOT NULL,
+          name TEXT NOT NULL,
+          domain TEXT,
+          city TEXT NOT NULL,
+          state TEXT NOT NULL,
+          chief_warden_user_id TEXT,
+          is_active BOOLEAN NOT NULL DEFAULT TRUE,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    await db.query(`CREATE INDEX IF NOT EXISTS idx_colleges_code ON colleges (code)`);
+    await db.query(`CREATE INDEX IF NOT EXISTS idx_colleges_active ON colleges (is_active)`);
   } catch (err) {
     // Ignore if already present
   }

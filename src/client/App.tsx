@@ -25,7 +25,13 @@ const ExecutiveCommandCentre = lazy(() => import('./components/executive/Executi
 export const AppContent: React.FC = () => {
   const { session, isAuthenticated, isLoading, showStepUpModal, onStepUpSuccess, dismissStepUp } = useAuth();
   const [isOnboardingComplete, setIsOnboardingComplete] = useState<boolean | null>(null);
+  
+  // Detect if user directly visited /executive
+  const isDirectExecutiveUrl = typeof window !== 'undefined' && 
+    (window.location.pathname === '/executive' || window.location.pathname.startsWith('/executive/'));
+
   const [currentTab, setCurrentTab] = useState<string>(() => {
+    if (isDirectExecutiveUrl) return 'executive_command';
     if (session?.role === 'STUDENT') return 'student_allocation';
     if (session?.role === 'CHIEF_WARDEN' || session?.role === 'SUPER_ADMIN') return 'executive_command';
     return 'admin_overview';
@@ -50,12 +56,16 @@ export const AppContent: React.FC = () => {
 
   // Synchronize tab default when authenticated role changes, without conditional Hook execution
   useEffect(() => {
+    if (isDirectExecutiveUrl) {
+      setCurrentTab('executive_command');
+      return;
+    }
     if (session?.role) {
       if (session.role === 'STUDENT') setCurrentTab('student_allocation');
       else if (session.role === 'CHIEF_WARDEN' || session.role === 'SUPER_ADMIN') setCurrentTab('executive_command');
       else setCurrentTab('admin_overview');
     }
-  }, [session?.role, session?.userId]);
+  }, [session?.role, session?.userId, isDirectExecutiveUrl]);
 
   // Show a neutral clean spinner during session restoration so protected views don't prematurely render
   if (isLoading) {

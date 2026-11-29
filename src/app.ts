@@ -2988,24 +2988,88 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   // EXECUTIVE COMMAND CENTRE API ROUTES (Chief Warden & Super Admin)
   // ==============================================================================
 
-  // Helper guard: Enforce authenticated Chief Warden singleton or Super Admin
+  // Helper guard: Enforce authenticated Chief Warden singleton or Super Admin / Executive
   const requireChiefWarden = async (req: any, reply: any): Promise<AuthActor | null> => {
     const actor = await extractActor(req);
     // Role must be CHIEF_WARDEN or SUPER_ADMIN
     if (actor.role !== 'CHIEF_WARDEN' && actor.role !== 'SUPER_ADMIN') {
-      reply.code(403).send({ error: 'FORBIDDEN: Executive Command Centre is strictly reserved for the Chief Warden' });
+      reply.code(403).send({ error: 'FORBIDDEN: Executive Command Centre is strictly reserved for Chief Warden and Platform Administrators' });
       return null;
     }
-    // Verify singleton identity matches database
-    const govRes = await database.query(
-      `SELECT chief_warden_user_id FROM institutional_governance WHERE singleton_id = 1`
-    );
-    if (govRes.rows.length > 0 && govRes.rows[0].chief_warden_user_id !== actor.id && actor.role !== 'SUPER_ADMIN') {
-      reply.code(403).send({ error: 'FORBIDDEN: Actor is not the authoritative Chief Warden singleton' });
-      return null;
+    // For CHIEF_WARDEN, verify singleton identity matches database
+    if (actor.role === 'CHIEF_WARDEN') {
+      const govRes = await database.query(
+        `SELECT chief_warden_user_id FROM institutional_governance WHERE singleton_id = 1`
+      );
+      if (govRes.rows.length > 0 && govRes.rows[0].chief_warden_user_id !== actor.id) {
+        reply.code(403).send({ error: 'FORBIDDEN: Actor is not the authoritative Chief Warden singleton' });
+        return null;
+      }
     }
     return actor;
   };
+
+  // 0. Multi-College Platform Management: GET /api/executive/colleges
+  app.get('/api/executive/colleges', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const colleges = await executiveService.listColleges();
+      return reply.send({ success: true, colleges });
+    } catch (err: any) {
+      return reply.code(err.message?.startsWith('UNAUTHORIZED') ? 401 : 500).send({ error: err.message });
+    }
+  });
+
+  // Create College: POST /api/executive/colleges
+  app.post('/api/executive/colleges', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const { code, name, domain, city, state, chiefWardenUserId } = (req.body || {}) as any;
+      if (!code || !name || !city || !state) {
+        return reply.code(400).send({ error: 'MANDATORY_FIELDS: code, name, city, state are required' });
+      }
+      const college = await executiveService.createCollege({
+        code,
+        name,
+        domain,
+        city,
+        state,
+        chiefWardenUserId,
+        actorId: actor.id,
+      });
+      return reply.code(201).send({ success: true, college });
+    } catch (err: any) {
+      const status = err.message?.startsWith('CONFLICT') ? 409 : 400;
+      return reply.code(status).send({ error: err.message });
+    }
+  });
+
+  // Update College: PUT /api/executive/colleges/:id
+  app.put('/api/executive/colleges/:id', async (req: any, reply) => {
+    try {
+      const actor = await requireChiefWarden(req, reply);
+      if (!actor) return;
+      const collegeId = req.params.id;
+      const { code, name, domain, city, state, chiefWardenUserId, isActive } = (req.body || {}) as any;
+      const college = await executiveService.updateCollege({
+        collegeId,
+        code,
+        name,
+        domain,
+        city,
+        state,
+        chiefWardenUserId,
+        isActive,
+        actorId: actor.id,
+      });
+      return reply.send({ success: true, college });
+    } catch (err: any) {
+      const status = err.message?.startsWith('NOT_FOUND') ? 404 : err.message?.startsWith('CONFLICT') ? 409 : 400;
+      return reply.code(status).send({ error: err.message });
+    }
+  });
 
   // 1. Executive System Overview: GET /api/executive/overview
   app.get('/api/executive/overview', async (req: any, reply) => {

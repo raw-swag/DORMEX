@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Multi-College Multi-Tenant Management & Platform Executive Console (`/executive`)**:
+  - **Multi-Tenant Colleges Hierarchy**: Created `colleges` relational table (Migration 063) with institutional code, name, official domain, city, state, active status, and optional `chief_warden_user_id` linkage. Added optional `college_ref_id` foreign key on `buildings` for modular multi-campus association without disrupting single-institution deployments.
+  - **Direct URL Deep-Linking (`/executive`)**: Configured `src/client/App.tsx` and Fastify static routing to capture `/executive` directly on page load and deep-links, routing platform developers and executives straight to the Executive Console.
+  - **Executive Colleges Portal UI**: Added "Colleges & Institutions" tab in `src/client/components/executive/ExecutiveCommandCentre.tsx` allowing developers/app operators to inspect registered institutions, monitor student/hostel counts, register new institutional tenants dynamically, and toggle institutional activation status without opening the codebase.
+  - **Backend Executive College Services & Endpoints**:
+    - Implemented `listColleges`, `createCollege`, and `updateCollege` in `src/executive/executiveService.ts`.
+    - Exposed authenticated REST routes `GET /api/executive/colleges`, `POST /api/executive/colleges`, and `PUT /api/executive/colleges/:id` protected by strict Chief Warden / Super Admin authorization guards.
+  - **Comprehensive Automated Tests**: Added `tests/executive_colleges_management.test.ts` (6 tests passing, 100% pass rate) verifying database persistence, code uniqueness, campus updates, and role-based endpoint isolation.
 - **Role-Based Authentication Policy & Mandatory Admin Second Factor**:
   - **Student Password-Only Policy (`src/app.ts`, `src/auth/policy.ts`)**: Enforced server-authoritative institutional rule that `STUDENT` accounts authenticate strictly via USN/email and account password, with zero email OTP or login challenges, even if legacy TOTP records existed in `user_mfa_settings`.
   - **Mandatory Admin Second Factor (`src/auth/policy.ts`)**: Enforced mandatory second-factor verification (TOTP or Email OTP challenge) for all 6 administrative roles: `SUPER_ADMIN`, `CHIEF_WARDEN`, `WARDEN`, `DEPUTY_WARDEN`, `HOSTEL_OFFICE`, and `PROCTOR`.

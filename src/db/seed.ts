@@ -287,9 +287,16 @@ Students who wish to request a room change must apply within the official 48-hou
 
   // 4. Pilot Building: BVB Block (ONE Building)
   const buildingId = 'bld_bvb';
+  // Seed baseline college SIT
   await db.query(
-    `INSERT INTO buildings (id, code, name, gender_designation, total_floors, is_active)
-     VALUES ($1, $2, $3, $4, $5, TRUE) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`,
+    `INSERT INTO colleges (id, code, name, domain, city, state, chief_warden_user_id, is_active)
+     VALUES ('col_sit_tumakuru', 'SIT', 'Siddaganga Institute of Technology', 'sit.ac.in', 'Tumakuru', 'Karnataka', 'usr_admin', TRUE)
+     ON CONFLICT (id) DO NOTHING`
+  );
+
+  await db.query(
+    `INSERT INTO buildings (id, code, name, gender_designation, total_floors, is_active, college_ref_id)
+     VALUES ($1, $2, $3, $4, $5, TRUE, 'col_sit_tumakuru') ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, college_ref_id = 'col_sit_tumakuru'`,
     [buildingId, 'BVB', 'BVB Block', 'COED', 4]
   );
 

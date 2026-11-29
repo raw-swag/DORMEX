@@ -58,10 +58,49 @@ export interface UpdateStaffParams {
 
 export interface EmergencyIncidentParams {
   incidentType: string;
-  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  severity: string;
   description: string;
   affectedModule: string;
   actionTaken: string;
+  actorId: string;
+}
+
+export interface CollegeRecord {
+  id: string;
+  code: string;
+  name: string;
+  domain: string | null;
+  city: string;
+  state: string;
+  chief_warden_user_id: string | null;
+  chief_warden_name?: string | null;
+  chief_warden_email?: string | null;
+  building_count: number;
+  student_count: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateCollegeParams {
+  code: string;
+  name: string;
+  domain?: string | null;
+  city: string;
+  state: string;
+  chiefWardenUserId?: string | null;
+  actorId: string;
+}
+
+export interface UpdateCollegeParams {
+  collegeId: string;
+  code?: string;
+  name?: string;
+  domain?: string | null;
+  city?: string;
+  state?: string;
+  chiefWardenUserId?: string | null;
+  isActive?: boolean;
   actorId: string;
 }
 
@@ -402,5 +441,174 @@ export class ExecutiveService {
     });
 
     return affectedCount;
+  }
+
+  /**
+   * List all registered colleges / institutions in the multi-tenant platform.
+   */
+  async listColleges(): Promise<CollegeRecord[]> {
+    const res = await this.db.query(`
+      SELECT 
+        c.id,
+        c.code,
+        c.name,
+        c.domain,
+        c.city,
+        c.state,
+        c.chief_warden_user_id,
+        u.full_name as chief_warden_name,
+        u.email as chief_warden_email,
+        c.is_active,
+        c.created_at,
+        c.updated_at
+      FROM colleges c
+      LEFT JOIN users u ON c.chief_warden_user_id = u.id
+      ORDER BY c.created_at ASC
+    `);
+
+    // Fetch counts cleanly without correlated subqueries for maximum database portability
+    const collegesList: CollegeRecord[] = [];
+    for (const r of res.rows) {
+      let buildingCount = 0;
+      let studentCount = 0;
+      try {
+        const bRes = await this.db.query(`SELECT COUNT(*)::int as count FROM buildings WHERE college_ref_id = $1`, [r.id]);
+        buildingCount = parseInt(bRes.rows[0]?.count || '0', 10);
+      } catch {}
+
+      try {
+        const sRes = await this.db.query(
+          `SELECT COUNT(*)::int as count FROM users WHERE college_id LIKE $1 OR email LIKE $2`,
+          [`${r.code}%`, `%@${r.domain || 'nomatch.invalid'}`]
+        );
+        studentCount = parseInt(sRes.rows[0]?.count || '0', 10);
+      } catch {}
+
+      collegesList.push({
+        id: r.id,
+        code: r.code,
+        name: r.name,
+        domain: r.domain,
+        city: r.city,
+        state: r.state,
+        chief_warden_user_id: r.chief_warden_user_id,
+        chief_warden_name: r.chief_warden_name,
+        chief_warden_email: r.chief_warden_email,
+        building_count: buildingCount,
+        student_count: studentCount,
+        is_active: r.is_active,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+      });
+    }
+
+    return collegesList;
+  }
+
+  /**
+   * Create a new college / institution.
+   */
+  async createCollege(params: CreateCollegeParams): Promise<CollegeRecord> {
+    const { code, name, domain, city, state, chiefWardenUserId, actorId } = params;
+    const cleanCode = code.trim().toUpperCase();
+    if (!cleanCode || !name.trim() || !city.trim() || !state.trim()) {
+      throw new Error('INVALID_DATA: College code, name, city, and state are required.');
+    }
+
+    // Check code uniqueness
+    const existing = await this.db.query(`SELECT id FROM colleges WHERE code = $1`, [cleanCode]);
+    if (existing.rows.length > 0) {
+      throw new Error(`CONFLICT: A college with code '${cleanCode}' already exists.`);
+    }
+
+    const collegeId = `col_${cleanCode.toLowerCase()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    const res = await this.db.query(
+      `INSERT INTO colleges (
+        id, code, name, domain, city, state, chief_warden_user_id, is_active
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
+      RETURNING *`,
+      [collegeId, cleanCode, name.trim(), domain?.trim() || null, city.trim(), state.trim(), chiefWardenUserId || null]
+    );
+
+    // Audit log
+    await this.db.query(
+      `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason, after_state)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        `aud_${crypto.randomUUID()}`,
+        actorId,
+        'COLLEGE_CREATED',
+        'COLLEGE',
+        collegeId,
+        `Created institution ${name.trim()} (${cleanCode})`,
+        JSON.stringify(res.rows[0])
+      ]
+    );
+
+    return {
+      ...res.rows[0],
+      building_count: 0,
+      student_count: 0
+    };
+  }
+
+  /**
+   * Update an existing college / institution.
+   */
+  async updateCollege(params: UpdateCollegeParams): Promise<CollegeRecord> {
+    const { collegeId, code, name, domain, city, state, chiefWardenUserId, isActive, actorId } = params;
+
+    const existingRes = await this.db.query(`SELECT * FROM colleges WHERE id = $1`, [collegeId]);
+    if (existingRes.rows.length === 0) {
+      throw new Error(`NOT_FOUND: College '${collegeId}' does not exist.`);
+    }
+    const current = existingRes.rows[0];
+
+    const newCode = code !== undefined ? code.trim().toUpperCase() : current.code;
+    const newName = name !== undefined ? name.trim() : current.name;
+    const newDomain = domain !== undefined ? (domain ? domain.trim() : null) : current.domain;
+    const newCity = city !== undefined ? city.trim() : current.city;
+    const newState = state !== undefined ? state.trim() : current.state;
+    const newChiefWarden = chiefWardenUserId !== undefined ? (chiefWardenUserId || null) : current.chief_warden_user_id;
+    const newActive = isActive !== undefined ? isActive : current.is_active;
+
+    if (newCode !== current.code) {
+      const codeCheck = await this.db.query(`SELECT id FROM colleges WHERE code = $1 AND id != $2`, [newCode, collegeId]);
+      if (codeCheck.rows.length > 0) {
+        throw new Error(`CONFLICT: Another college with code '${newCode}' already exists.`);
+      }
+    }
+
+    const res = await this.db.query(
+      `UPDATE colleges 
+       SET code = $1, name = $2, domain = $3, city = $4, state = $5, 
+           chief_warden_user_id = $6, is_active = $7, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $8
+       RETURNING *`,
+      [newCode, newName, newDomain, newCity, newState, newChiefWarden, newActive, collegeId]
+    );
+
+    // Audit log
+    await this.db.query(
+      `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason, before_state, after_state)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        `aud_${crypto.randomUUID()}`,
+        actorId,
+        'COLLEGE_UPDATED',
+        'COLLEGE',
+        collegeId,
+        `Updated institution details for ${newCode}`,
+        JSON.stringify(current),
+        JSON.stringify(res.rows[0])
+      ]
+    );
+
+    return {
+      ...res.rows[0],
+      building_count: 0,
+      student_count: 0
+    };
   }
 }

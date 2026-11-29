@@ -16,9 +16,27 @@ import {
   UserX,
   Play,
   Pause,
-  AlertOctagon
+  AlertOctagon,
+  Building2,
+  Plus
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.js';
+
+interface College {
+  id: string;
+  code: string;
+  name: string;
+  domain: string | null;
+  city: string;
+  state: string;
+  chief_warden_user_id: string | null;
+  chief_warden_name?: string | null;
+  chief_warden_email?: string | null;
+  building_count: number;
+  student_count: number;
+  is_active: boolean;
+  created_at: string;
+}
 
 interface OverviewMetrics {
   totalStudents: number;
@@ -83,10 +101,11 @@ interface Backup {
 
 export const ExecutiveCommandCentre: React.FC = () => {
   const { session } = useAuth();
-  const [activeTab, setActiveTab] = useState<'overview' | 'staff' | 'delegations' | 'database' | 'settings' | 'emergency'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'colleges' | 'staff' | 'delegations' | 'database' | 'settings' | 'emergency'>('overview');
   
   // Data States
   const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
+  const [colleges, setColleges] = useState<College[]>([]);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [delegations, setDelegations] = useState<Delegation[]>([]);
   const [tables, setTables] = useState<TableSummary[]>([]);
@@ -96,6 +115,15 @@ export const ExecutiveCommandCentre: React.FC = () => {
   // UI & Loading States
   const [loading, setLoading] = useState(false);
   const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // New College Modal / Form State
+  const [showAddCollege, setShowAddCollege] = useState(false);
+  const [newCollegeCode, setNewCollegeCode] = useState('');
+  const [newCollegeName, setNewCollegeName] = useState('');
+  const [newCollegeDomain, setNewCollegeDomain] = useState('');
+  const [newCollegeCity, setNewCollegeCity] = useState('');
+  const [newCollegeState, setNewCollegeState] = useState('');
+  const [newCollegeChiefWarden, setNewCollegeChiefWarden] = useState('');
 
   // Database Studio Console State
   const [selectedTable, setSelectedTable] = useState<string | null>(null);
@@ -124,6 +152,16 @@ export const ExecutiveCommandCentre: React.FC = () => {
       }
     } catch {}
     setLoading(false);
+  };
+
+  const fetchColleges = async () => {
+    try {
+      const res = await fetch('/api/executive/colleges', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json();
+        setColleges(data.colleges || []);
+      }
+    } catch {}
   };
 
   const fetchStaff = async () => {
@@ -173,11 +211,74 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   useEffect(() => {
     fetchOverview();
+    fetchColleges();
     fetchStaff();
     fetchDelegations();
     fetchDatabaseTables();
     fetchSettings();
   }, []);
+
+  const handleCreateCollege = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionMessage(null);
+    if (!newCollegeCode.trim() || !newCollegeName.trim() || !newCollegeCity.trim() || !newCollegeState.trim()) {
+      setActionMessage({ type: 'error', text: 'All mandatory college fields (code, name, city, state) must be filled.' });
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/executive/colleges', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          code: newCollegeCode.trim().toUpperCase(),
+          name: newCollegeName.trim(),
+          domain: newCollegeDomain.trim() || null,
+          city: newCollegeCity.trim(),
+          state: newCollegeState.trim(),
+          chiefWardenUserId: newCollegeChiefWarden.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setActionMessage({ type: 'success', text: `College ${data.college.name} (${data.college.code}) registered successfully.` });
+        setShowAddCollege(false);
+        setNewCollegeCode('');
+        setNewCollegeName('');
+        setNewCollegeDomain('');
+        setNewCollegeCity('');
+        setNewCollegeState('');
+        setNewCollegeChiefWarden('');
+        fetchColleges();
+      } else {
+        setActionMessage({ type: 'error', text: data.error || 'Failed to register college.' });
+      }
+    } catch (e: any) {
+      setActionMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  const handleToggleCollegeActive = async (college: College) => {
+    setActionMessage(null);
+    try {
+      const res = await fetch(`/api/executive/colleges/${college.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ isActive: !college.is_active }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setActionMessage({ type: 'success', text: `Institution ${college.code} ${!college.is_active ? 'activated' : 'deactivated'}.` });
+        fetchColleges();
+      } else {
+        setActionMessage({ type: 'error', text: data.error || 'Failed to update college status.' });
+      }
+    } catch (e: any) {
+      setActionMessage({ type: 'error', text: e.message });
+    }
+  };
 
   const handleInspectTable = async (tableName: string) => {
     setSelectedTable(tableName);
@@ -340,6 +441,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
           <button
             onClick={() => {
               fetchOverview();
+              fetchColleges();
               fetchStaff();
               fetchDelegations();
               fetchDatabaseTables();
@@ -370,6 +472,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
       <div className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-stone-200 dark:border-stone-800">
         {[
           { id: 'overview', label: 'Executive Overview', icon: Activity },
+          { id: 'colleges', label: 'Colleges & Institutions', icon: Building2 },
           { id: 'staff', label: 'Staff Management', icon: Users },
           { id: 'delegations', label: 'Permission Delegation', icon: Key },
           { id: 'database', label: 'Database Studio', icon: Database },
@@ -475,6 +578,14 @@ export const ExecutiveCommandCentre: React.FC = () => {
               </h3>
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <button
+                  onClick={() => setActiveTab('colleges')}
+                  className="p-3 bg-stone-50 hover:bg-stone-100 dark:bg-stone-800 dark:hover:bg-stone-700 rounded-xl text-left border border-stone-200 dark:border-stone-700 transition"
+                >
+                  <Building2 className="w-4 h-4 text-[#2C8279] mb-1" />
+                  <span className="font-bold block text-stone-800 dark:text-white">Colleges & Campuses</span>
+                  <span className="text-[11px] text-stone-500">Manage institutions & tenants</span>
+                </button>
+                <button
                   onClick={() => setActiveTab('delegations')}
                   className="p-3 bg-stone-50 hover:bg-stone-100 dark:bg-stone-800 dark:hover:bg-stone-700 rounded-xl text-left border border-stone-200 dark:border-stone-700 transition"
                 >
@@ -491,14 +602,6 @@ export const ExecutiveCommandCentre: React.FC = () => {
                   <span className="text-[11px] text-stone-500">Inspect tables & snapshots</span>
                 </button>
                 <button
-                  onClick={handleCreateBackup}
-                  className="p-3 bg-stone-50 hover:bg-stone-100 dark:bg-stone-800 dark:hover:bg-stone-700 rounded-xl text-left border border-stone-200 dark:border-stone-700 transition"
-                >
-                  <FileText className="w-4 h-4 text-[#2C8279] mb-1" />
-                  <span className="font-bold block text-stone-800 dark:text-white">Create Snapshot</span>
-                  <span className="text-[11px] text-stone-500">Atomic SHA-256 backup</span>
-                </button>
-                <button
                   onClick={() => setActiveTab('emergency')}
                   className="p-3 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/20 rounded-xl text-left border border-rose-200 dark:border-rose-900 transition"
                 >
@@ -508,6 +611,167 @@ export const ExecutiveCommandCentre: React.FC = () => {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab: Colleges & Institutions Management */}
+      {activeTab === 'colleges' && (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-bold text-[#203653] dark:text-white">Registered Colleges & Institutions</h2>
+              <p className="text-xs text-stone-500">Multi-tenant management portal: Register institutions, define institutional domains, and assign initial Super Admins.</p>
+            </div>
+            <button
+              onClick={() => setShowAddCollege(true)}
+              className="flex items-center gap-2 px-3.5 py-2 bg-[#2C8279] hover:bg-[#256e66] text-white text-xs font-semibold rounded-xl transition shadow-xs"
+            >
+              <Plus className="w-4 h-4" />
+              Register College
+            </button>
+          </div>
+
+          {/* Add College Modal / Drawer */}
+          {showAddCollege && (
+            <div className="p-5 bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl shadow-sm space-y-4">
+              <div className="flex items-center justify-between border-b border-stone-200 dark:border-stone-800 pb-3">
+                <span className="text-xs font-bold text-[#203653] dark:text-white uppercase tracking-wider">Register New Institutional Tenant</span>
+                <button onClick={() => setShowAddCollege(false)} className="text-stone-400 hover:text-stone-600 text-xs">✕ Close</button>
+              </div>
+              <form onSubmit={handleCreateCollege} className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                <div>
+                  <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">College Code *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. SIT, BMS, RVCE"
+                    value={newCollegeCode}
+                    onChange={(e) => setNewCollegeCode(e.target.value)}
+                    className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">Full Institution Name *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Siddaganga Institute of Technology"
+                    value={newCollegeName}
+                    onChange={(e) => setNewCollegeName(e.target.value)}
+                    className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">Official Domain (Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. sit.ac.in"
+                    value={newCollegeDomain}
+                    onChange={(e) => setNewCollegeDomain(e.target.value)}
+                    className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">City *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Tumakuru"
+                    value={newCollegeCity}
+                    onChange={(e) => setNewCollegeCity(e.target.value)}
+                    className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">State *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Karnataka"
+                    value={newCollegeState}
+                    onChange={(e) => setNewCollegeState(e.target.value)}
+                    className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">Initial Chief Warden ID (Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. usr_admin"
+                    value={newCollegeChiefWarden}
+                    onChange={(e) => setNewCollegeChiefWarden(e.target.value)}
+                    className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg"
+                  />
+                </div>
+                <div className="md:col-span-3 flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddCollege(false)}
+                    className="px-4 py-2 border border-stone-300 dark:border-stone-700 text-stone-600 dark:text-stone-300 font-semibold rounded-lg hover:bg-stone-100"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 bg-[#2C8279] text-white font-semibold rounded-lg hover:bg-[#256e66]"
+                  >
+                    Save &amp; Register Institution
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* College Cards Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {colleges.map((c) => (
+              <div key={c.id} className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-5 shadow-sm space-y-3">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-[#203653] dark:text-white">{c.name}</span>
+                      <span className="bg-[#2C8279]/10 text-[#2C8279] font-mono font-bold text-[10px] px-2 py-0.5 rounded">
+                        {c.code}
+                      </span>
+                    </div>
+                    <span className="text-xs text-stone-500 block mt-0.5">{c.city}, {c.state}</span>
+                  </div>
+                  <span className={`px-2 py-0.5 text-[10px] font-bold rounded-full ${c.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                    {c.is_active ? 'ACTIVE' : 'INACTIVE'}
+                  </span>
+                </div>
+
+                <div className="p-3 bg-stone-50 dark:bg-stone-800/50 rounded-xl space-y-1.5 text-xs">
+                  <div className="flex justify-between text-stone-600 dark:text-stone-300">
+                    <span>Hostel Blocks:</span>
+                    <span className="font-bold">{c.building_count}</span>
+                  </div>
+                  <div className="flex justify-between text-stone-600 dark:text-stone-300">
+                    <span>Registered Students:</span>
+                    <span className="font-bold">{c.student_count}</span>
+                  </div>
+                  <div className="flex justify-between text-stone-600 dark:text-stone-300">
+                    <span>Domain:</span>
+                    <span className="font-mono text-[11px]">{c.domain || 'Not assigned'}</span>
+                  </div>
+                  <div className="flex justify-between text-stone-600 dark:text-stone-300">
+                    <span>Chief Warden:</span>
+                    <span className="font-semibold truncate max-w-[150px]">{c.chief_warden_name || c.chief_warden_user_id || 'Unassigned'}</span>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-stone-100 dark:border-stone-800 flex justify-between items-center text-xs">
+                  <span className="text-[10px] text-stone-400">Created {new Date(c.created_at).toLocaleDateString()}</span>
+                  <button
+                    onClick={() => handleToggleCollegeActive(c)}
+                    className="text-stone-500 hover:text-[#203653] font-semibold text-xs"
+                  >
+                    {c.is_active ? 'Deactivate' : 'Activate'}
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}
