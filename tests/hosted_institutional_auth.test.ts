@@ -17,6 +17,8 @@ describe('DORMEX Hosted Institutional Sign In & Direct Access Suite', () => {
   beforeAll(async () => {
     process.env.NODE_ENV = 'development';
     process.env.DORMEX_APP_ENV = 'staging';
+    process.env.JWT_SECRET = 'dormex-test-staging-jwt-secret-32-characters-minimum';
+    process.env.COOKIE_SECRET = 'dormex-test-staging-cookie-secret-32-characters-minimum';
     delete process.env.DATABASE_URL;
     resetServerConfig();
     resetDatabaseInstance();

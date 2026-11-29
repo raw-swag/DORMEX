@@ -181,6 +181,12 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const loadData = async () => {
+    // Defense-in-depth: Never fire admin-level metrics or audit queries if unauthenticated or student role
+    if (!session || session.role === 'STUDENT') {
+      setLoading(false);
+      return;
+    }
+
     try {
       const [ov, cyc, blds, rcr, stu, aud] = await Promise.all([
         apiFetch('/api/admin/overview').then((r) => r.ok ? r.json() : null),
@@ -233,6 +239,7 @@ export const AdminDashboard: React.FC = () => {
   }, [selectedFloorId]);
 
   useEffect(() => {
+    if (!session || session.role === 'STUDENT') return;
     loadData();
     const cycleId = primaryCycle?.id || 'cyc_bvb_pilot_2026';
     fetchActiveTurnTelemetry(cycleId);
@@ -240,7 +247,7 @@ export const AdminDashboard: React.FC = () => {
       fetchActiveTurnTelemetry(cycleId);
     }, 4000);
     return () => clearInterval(interval);
-  }, []);
+  }, [session?.role, session?.userId]);
 
   const handleUpdateCycleStatus = async (cycleId: string, status: string) => {
     setActionMsg(null);

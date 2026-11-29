@@ -318,6 +318,7 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       await db.query(`DELETE FROM password_reset_tokens WHERE purpose = 'PASSWORD_RESET'`);
       delete process.env.SMTP_HOST;
       delete process.env.SMTP_USER;
+      delete process.env.RESEND_API_KEY;
       delete process.env.SIMULATE_SMTP_FAILURE;
       process.env.NODE_ENV = 'production';
       const c1Existing = await request(app).post('/api/auth/forgot-password').send({ identifier: 'DEMO-001' });
@@ -402,7 +403,7 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
         process.env.NODE_ENV = nodeEnv;
         process.env.SEED_DEMO_DATA = seedDemoData;
         delete process.env.DATABASE_URL;
-        if (nodeEnv === 'production') {
+        if (nodeEnv === 'production' || nodeEnv === 'staging') {
           process.env.JWT_SECRET = 'dormex-test-production-jwt-signing-secret-32-chars-long';
           process.env.COOKIE_SECRET = 'dormex-test-production-cookie-secret-32-chars-long';
         }

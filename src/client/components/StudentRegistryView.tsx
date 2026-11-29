@@ -55,6 +55,12 @@ export const StudentRegistryView: React.FC = () => {
   const canEditPriority = session?.role ? ['HOSTEL_OFFICE', 'SUPER_ADMIN'].includes(session.role) : false;
 
   const fetchStudents = async () => {
+    // Defense-in-depth: Never query student registry if unauthenticated or student role
+    if (!session || session.role === 'STUDENT') {
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setFetchError(null);
     try {

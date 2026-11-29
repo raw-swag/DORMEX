@@ -42,8 +42,16 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     throw new Error('FATAL_CONFIG_ERROR: Production requires an externally supplied COOKIE_SECRET with at least 32 characters');
   }
 
+  // Configure Fastify with trusted reverse proxy hops (Render Load Balancer / internal VPC & Vercel edge)
+  // By configuring trustProxy with 'loopback, linklocal, uniquelocal' in cloud environments (Render/Vercel/production),
+  // Fastify trusts only private reverse proxy IPs (e.g. Render's internal proxy/load balancer) and stops trusting
+  // as soon as it reaches the first external untrusted public address on the right of X-Forwarded-For.
+  // This extracts the genuine client IP while strictly preventing malicious clients from spoofing their identity
+  // via arbitrary left-side X-Forwarded-For headers.
+  const isCloudEnv = Boolean(process.env.RENDER || process.env.IS_RENDER || process.env.VERCEL || isProd);
   const app = Fastify({ 
     logger: false,
+    trustProxy: isCloudEnv ? 'loopback, linklocal, uniquelocal' : false,
     bodyLimit: 15 * 1024 * 1024, // 15MB to comfortably accommodate high-res weekly mess menu images
   });
   const database = db || getDatabaseService();
@@ -222,6 +230,23 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   const executiveService = new ExecutiveService(database);
   const delegationService = new DelegationService(database);
   const databaseStudioService = new DatabaseStudioService(database);
+
+  // Standardized error status code resolver:
+  // Maps authentication/authorization errors to correct 401/403 HTTP codes
+  // while preserving 400 for input validation errors.
+  const resolveErrorStatusCode = (err: any): number => {
+    const msg = (err?.message || '').trim();
+    if (msg.startsWith('UNAUTHORIZED') || msg.includes('unauthenticated') || msg.includes('Token expired') || msg.includes('Invalid session')) {
+      return 401;
+    }
+    if (msg.startsWith('FORBIDDEN') || msg.includes('Insufficient permissions') || msg.includes('access forbidden')) {
+      return 403;
+    }
+    if (msg.includes('RATE_LIMITED') || msg.includes('TOO_MANY_REQUESTS') || msg.includes('OTP_COOLDOWN')) {
+      return 429;
+    }
+    return 400;
+  };
 
   // Helper auth extractor (enforces cryptographically signed JWT tokens, with test/dev compatibility)
   const extractActor = async (req: any): Promise<AuthActor> => {
@@ -1794,7 +1819,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         totalBuildings: parseInt(row.total_buildings || '0', 10),
       };
     } catch (err: any) {
-      return reply.code(400).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -1889,7 +1914,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       );
       return reply.send(res.rows);
     } catch (err: any) {
-      return reply.code(400).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -2354,7 +2379,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       );
       return reply.send(res.rows);
     } catch (err: any) {
-      return reply.code(400).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -2474,8 +2499,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       const requests = await operationsService.listRoomChangeRequests(actor, req.query?.cycleId);
       return reply.send(requests);
     } catch (err: any) {
-            const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
-      return reply.code(code).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -2702,7 +2726,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       const res = await notificationService.listNotifications(actor);
       return reply.send(res);
     } catch (err: any) {
-      return reply.code(400).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
