@@ -61,7 +61,11 @@ export default defineConfig(({ mode }) => {
 
   return {
     define: {
-      ...(mode === 'test' ? {} : { __DORMEX_IS_CLOUD_DEPLOYED__: JSON.stringify(isVercelBuild) }),
+      ...(mode === 'test' ? {} : {
+        __DORMEX_IS_CLOUD_DEPLOYED__: JSON.stringify(isVercelBuild),
+        __DORMEX_VITE_APP_ENV__: JSON.stringify(process.env.VITE_APP_ENV || ''),
+        __DORMEX_VITE_API_BASE_URL__: JSON.stringify(process.env.VITE_API_BASE_URL || ''),
+      }),
     },
     plugins: [react()],
     server: {

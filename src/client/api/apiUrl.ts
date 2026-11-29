@@ -16,6 +16,8 @@
  */
 
 declare const __DORMEX_IS_CLOUD_DEPLOYED__: boolean;
+declare const __DORMEX_VITE_APP_ENV__: string;
+declare const __DORMEX_VITE_API_BASE_URL__: string;
 
 export const KNOWN_PRODUCTION_BACKEND_HOSTS = [
   'dormex-api-s4qq.onrender.com',
@@ -59,12 +61,20 @@ export function isDeployedCloudBuild(): boolean {
 export function getAppEnv(): string {
   let envVal = '';
   // Check client-side environment safely across ESM and CommonJS tsc outputs
-  try {
-    const metaObj = (0, eval)('typeof import.meta !== "undefined" ? import.meta : null');
-    if (metaObj && metaObj.env) {
-      envVal = metaObj.env.VITE_APP_ENV || '';
-    }
-  } catch {}
+  // 1. Check compile-time constant injected by Vite via define
+  if (typeof __DORMEX_VITE_APP_ENV__ !== 'undefined' && __DORMEX_VITE_APP_ENV__) {
+    envVal = __DORMEX_VITE_APP_ENV__;
+  }
+
+  // 2. Check client-side environment safely across ESM and CommonJS
+  if (!envVal) {
+    try {
+      const metaObj = (0, eval)('typeof import.meta !== "undefined" ? import.meta : null');
+      if (metaObj && metaObj.env) {
+        envVal = metaObj.env.VITE_APP_ENV || '';
+      }
+    } catch {}
+  }
 
   // Fallback for Node / Vitest test runner
   if (!envVal && typeof process !== 'undefined' && process.env) {
@@ -137,12 +147,20 @@ export function validateApiBaseUrl(baseUrl: string, appEnv: string): void {
 
 export function getApiBaseUrl(): string {
   let envUrl = '';
-  try {
-    const metaObj = (0, eval)('typeof import.meta !== "undefined" ? import.meta : null');
-    if (metaObj && metaObj.env && metaObj.env.VITE_API_BASE_URL) {
-      envUrl = String(metaObj.env.VITE_API_BASE_URL).trim();
-    }
-  } catch {}
+  // 1. Check compile-time constant injected by Vite via define
+  if (typeof __DORMEX_VITE_API_BASE_URL__ !== 'undefined' && __DORMEX_VITE_API_BASE_URL__) {
+    envUrl = String(__DORMEX_VITE_API_BASE_URL__).trim();
+  }
+
+  // 2. Check client-side environment safely across ESM and CommonJS
+  if (!envUrl) {
+    try {
+      const metaObj = (0, eval)('typeof import.meta !== "undefined" ? import.meta : null');
+      if (metaObj && metaObj.env && metaObj.env.VITE_API_BASE_URL) {
+        envUrl = String(metaObj.env.VITE_API_BASE_URL).trim();
+      }
+    } catch {}
+  }
 
   // Fallback check process.env.VITE_API_BASE_URL (Node / Vitest testing)
   if (!envUrl && typeof process !== 'undefined' && process.env && process.env.VITE_API_BASE_URL) {
