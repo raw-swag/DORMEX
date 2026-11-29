@@ -8,7 +8,7 @@ import {
   Building2, 
   CheckCircle2 
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext.js';
+import { useAuth, apiFetch } from '../context/AuthContext.js';
 import { playNotificationChime } from '../utils/audioChime.js';
 
 interface AdminBroadcastNoticeModalProps {
@@ -45,13 +45,9 @@ export const AdminBroadcastNoticeModal: React.FC<AdminBroadcastNoticeModalProps>
       setLoading(true);
       setError(null);
 
-      const res = await fetch('/api/admin/notices', {
+      const res = await apiFetch('/api/admin/notices', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': session.userId,
-          'x-role': session.role,
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: title.trim(),
           message: message.trim(),
@@ -59,7 +55,7 @@ export const AdminBroadcastNoticeModal: React.FC<AdminBroadcastNoticeModalProps>
           priority,
           target_audience: targetAudience,
         }),
-      });
+      }, session);
 
       if (!res.ok) {
         const data = await res.json();

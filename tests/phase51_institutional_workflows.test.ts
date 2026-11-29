@@ -24,16 +24,27 @@ describe('Phase 51: Complete Institutional Workflows & Cross-System Integration 
     await fastifyInstance.ready();
     app = fastifyInstance.server;
 
-    // Login accounts
+    // Login accounts (staff via mandatory second-factor OTP)
+    const { testEmailOutbox } = await import('../src/auth/service.js');
+    testEmailOutbox.clear();
     const offRes = await request(app)
       .post('/api/auth/login')
       .send({ identifier: 'OFF001', password: 'office123' });
-    officeToken = offRes.body.token;
+    const offOtp = testEmailOutbox.getLatestMessage()!.token;
+    const offVerify = await request(app)
+      .post('/api/auth/mfa/verify')
+      .send({ challengeToken: offRes.body.challengeToken, code: offOtp });
+    officeToken = offVerify.body.token;
 
+    testEmailOutbox.clear();
     const cwRes = await request(app)
       .post('/api/auth/login')
       .send({ identifier: 'ADM001', password: 'admin123' });
-    chiefWardenToken = cwRes.body.token;
+    const cwOtp = testEmailOutbox.getLatestMessage()!.token;
+    const cwVerify = await request(app)
+      .post('/api/auth/mfa/verify')
+      .send({ challengeToken: cwRes.body.challengeToken, code: cwOtp });
+    chiefWardenToken = cwVerify.body.token;
 
     const s1Res = await request(app)
       .post('/api/auth/login')

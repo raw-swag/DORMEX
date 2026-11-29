@@ -12,7 +12,7 @@ import {
   Sparkles,
   ExternalLink
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext.js';
+import { useAuth, apiFetch } from '../context/AuthContext.js';
 import { playNotificationChime } from '../utils/audioChime.js';
 
 export interface NotificationItem {
@@ -62,12 +62,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onNaviga
   const fetchNotifications = async (playSoundOnNew = true) => {
     if (!session) return;
     try {
-      const res = await fetch('/api/notifications', {
-        headers: {
-          'x-user-id': session.userId,
-          'x-role': session.role,
-        },
-      });
+      const res = await apiFetch('/api/notifications', {}, session);
 
       if (!res.ok) return;
       const data = await res.json();
@@ -125,15 +120,11 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onNaviga
   const markAsRead = async (id: string, refType?: string | null) => {
     if (!session) return;
     try {
-      await fetch('/api/notifications/mark-read', {
+      await apiFetch('/api/notifications/mark-read', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': session.userId,
-          'x-role': session.role,
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id }),
-      });
+      }, session);
 
       setNotifications(prev =>
         prev.map(n => (n.id === id ? { ...n, is_read: true } : n))
@@ -160,15 +151,11 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ onNaviga
     if (!session) return;
     try {
       setLoading(true);
-      await fetch('/api/notifications/mark-read', {
+      await apiFetch('/api/notifications/mark-read', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': session.userId,
-          'x-role': session.role,
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ all: true }),
-      });
+      }, session);
 
       setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
       setUnreadCount(0);

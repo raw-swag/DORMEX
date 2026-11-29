@@ -294,6 +294,7 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       // 9. Zero Token Exposure Across All Environments:
       const envsToTest = ['production', 'development', 'staging', ''];
       for (const envVal of envsToTest) {
+        await db.query(`DELETE FROM password_reset_tokens WHERE purpose = 'PASSWORD_RESET'`);
         if (envVal === '') {
           delete process.env.NODE_ENV;
         } else {
@@ -314,6 +315,7 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
 
       // 10. Comprehensive 5-Combination Matrix (4 existence/config combos + SMTP Failure):
       // Comb 1: Existing account + SMTP missing
+      await db.query(`DELETE FROM password_reset_tokens WHERE purpose = 'PASSWORD_RESET'`);
       delete process.env.SMTP_HOST;
       delete process.env.SMTP_USER;
       delete process.env.SIMULATE_SMTP_FAILURE;
@@ -335,6 +337,7 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       });
 
       // Comb 3: Existing account + SMTP configured (EMAIL_SENT)
+      await db.query(`DELETE FROM password_reset_tokens WHERE purpose = 'PASSWORD_RESET'`);
       process.env.SMTP_HOST = 'smtp.institution.edu';
       process.env.SMTP_USER = 'auth-mailer@institution.edu';
       delete process.env.SIMULATE_SMTP_FAILURE;
@@ -351,6 +354,7 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       expect(c3Existing.body).toEqual(c1Existing.body);
 
       // Comb 5: SMTP Delivery Failure for existing account (EMAIL_FAILED)
+      await db.query(`DELETE FROM password_reset_tokens WHERE purpose = 'PASSWORD_RESET'`);
       process.env.SIMULATE_SMTP_FAILURE = 'true';
       const c5Failure = await request(app).post('/api/auth/forgot-password').send({ identifier: 'DEMO-001' });
       expect(testEmailOutbox.getLastDeliveryOutcome()).toBe('EMAIL_FAILED');
@@ -393,15 +397,22 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       const originalSeedDemo = process.env.SEED_DEMO_DATA;
       const originalJwtSecret = process.env.JWT_SECRET;
       const originalCookieSecret = process.env.COOKIE_SECRET;
+      const originalDbUrl = process.env.DATABASE_URL;
       try {
         process.env.NODE_ENV = nodeEnv;
         process.env.SEED_DEMO_DATA = seedDemoData;
+        delete process.env.DATABASE_URL;
         if (nodeEnv === 'production') {
           process.env.JWT_SECRET = 'dormex-test-production-jwt-signing-secret-32-chars-long';
           process.env.COOKIE_SECRET = 'dormex-test-production-cookie-secret-32-chars-long';
         }
         resetDatabaseInstance();
+        const { resetServerConfig } = await import('../src/config/index.js');
+        const { runMigrations } = await import('../src/db/schema.js');
+        resetServerConfig();
         const testDb = getDatabaseService(true);
+        await runMigrations(testDb);
+        await seedDatabase(testDb);
         const fastifyApp = await buildApp(testDb);
         await fastifyApp.ready();
         const demoCountRes = await testDb.query(
@@ -430,6 +441,11 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
           process.env.COOKIE_SECRET = originalCookieSecret;
         } else {
           delete process.env.COOKIE_SECRET;
+        }
+        if (originalDbUrl !== undefined) {
+          process.env.DATABASE_URL = originalDbUrl;
+        } else {
+          delete process.env.DATABASE_URL;
         }
       }
     };
@@ -560,14 +576,23 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       });
       expect(studentWrongLogin.statusCode).toBe(401);
 
-      // 2. Admin demo account: ADM001 -> admin123 (CHIEF_WARDEN role, SYSTEM scope)
+      // 2. Admin demo account: ADM001 -> admin123 (CHIEF_WARDEN role, SYSTEM scope) via mandatory second-factor OTP
+      testEmailOutbox.clear();
       const adminLogin = await fastifyApp.inject({
         method: 'POST',
         url: '/api/auth/login',
         payload: { identifier: 'ADM001', password: 'admin123' },
       });
       expect(adminLogin.statusCode).toBe(200);
-      const adminData = adminLogin.json();
+      expect(adminLogin.json().mfaRequired).toBe(true);
+      const adminOtp = testEmailOutbox.getLatestMessage()!.token;
+      const adminVerify = await fastifyApp.inject({
+        method: 'POST',
+        url: '/api/auth/mfa/verify',
+        payload: { challengeToken: adminLogin.json().challengeToken, code: adminOtp },
+      });
+      expect(adminVerify.statusCode).toBe(200);
+      const adminData = adminVerify.json();
       expect(adminData.session.role).toBe('CHIEF_WARDEN');
       expect(adminData.session.scopeType).toBe('SYSTEM');
       expect(adminData.session.collegeId).toBe('ADM001');
@@ -576,7 +601,7 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       const forceOverrideRes = await fastifyApp.inject({
         method: 'POST',
         url: '/api/admin/allocations/force-override',
-        headers: { cookie: adminLogin.cookies.map((c: any) => `${c.name}=${c.value}`).join('; ') },
+        headers: { cookie: adminVerify.cookies.map((c: any) => `${c.name}=${c.value}`).join('; ') },
         payload: {
           cycleId: 'cyc_bvb_pilot_2026',
           studentId: 'prof_demo_001',
@@ -595,14 +620,23 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       });
       expect(adminWrongLogin.statusCode).toBe(401);
 
-      // 3. Hostel Office demo account: OFF001 -> office123
+      // 3. Hostel Office demo account: OFF001 -> office123 via mandatory second-factor OTP
+      testEmailOutbox.clear();
       const officeLogin = await fastifyApp.inject({
         method: 'POST',
         url: '/api/auth/login',
         payload: { identifier: 'OFF001', password: 'office123' },
       });
       expect(officeLogin.statusCode).toBe(200);
-      const officeData = officeLogin.json();
+      expect(officeLogin.json().mfaRequired).toBe(true);
+      const officeOtp = testEmailOutbox.getLatestMessage()!.token;
+      const officeVerify = await fastifyApp.inject({
+        method: 'POST',
+        url: '/api/auth/mfa/verify',
+        payload: { challengeToken: officeLogin.json().challengeToken, code: officeOtp },
+      });
+      expect(officeVerify.statusCode).toBe(200);
+      const officeData = officeVerify.json();
       expect(officeData.session.role).toBe('HOSTEL_OFFICE');
       expect(officeData.session.collegeId).toBe('OFF001');
 

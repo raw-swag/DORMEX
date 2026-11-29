@@ -25,7 +25,8 @@ Repository Status: Active Development (Modular Monolith)
 - [x] **Multi-College Platform Management & Dedicated `/executive` Routing**:
   - **Multi-Tenant Architecture**: Created `colleges` relational table (Migration 063) supporting dynamic registration of institutions/campuses. Provided backward-compatible foreign key `buildings.college_ref_id`.
   - **Direct URL Deep-Linking (`/executive`)**: Enabled direct browser navigation to `/executive` in `src/client/App.tsx`, preserving direct access for platform operators and developers.
-  - **Colleges & Campuses Executive UI**: Built interactive institutional management tab inside `ExecutiveCommandCentre.tsx`, permitting seamless creation and management of colleges without code modifications.
+  - **Colleges & Campuses Executive UI**: Built interactive institutional management tab inside `ExecutiveCommandCentre.tsx`, permitting seamless creation and management of colleges without code modifications, alongside Staff Provisioning (`POST /api/executive/staff`) and persisted Institutional Settings (`PUT /api/executive/settings/:key`).
+  - **Split-Origin API Client Parity & Schema Sync**: Migrated remaining raw `fetch('/api/...')` callers (`NotificationCenter.tsx`, `AdminBroadcastNoticeModal.tsx`, `ExecutiveCommandCentre.tsx`) to `apiFetch()`, and synchronized `student_usn_aliases` and onboarding columns into `src/db/schema.ts`.
   - **Backend API Endpoints**: Implemented and secured `GET /api/executive/colleges`, `POST /api/executive/colleges`, and `PUT /api/executive/colleges/:id` guarded by Chief Warden/Super Admin access control.
   - **Verification**: Created `tests/executive_colleges_management.test.ts` (6 tests passing, 100% pass rate). Verified clean typecheck, clean server build, clean client build.
 - [x] **Role-Based Authentication Policy, Staging Runbooks & Stabilization**:

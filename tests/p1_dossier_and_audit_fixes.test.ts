@@ -6,6 +6,7 @@ import { getDatabaseService, DatabaseService } from '../src/db/index.js';
 import { runMigrations } from '../src/db/schema.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { hashPasswordAsync } from '../src/auth/passwordUtils.js';
+import { testEmailOutbox } from '../src/auth/service.js';
 
 describe('P1 Verification Suite: Dynamic Student Dossier & Real Admin Audit Ledger', () => {
   let app: FastifyInstance;
@@ -136,12 +137,20 @@ describe('P1 Verification Suite: Dynamic Student Dossier & Real Admin Audit Ledg
     );
     student2Id = p2.rows[0].id;
 
-    // 5. Authenticate Staff
+    // 5. Authenticate Staff via mandatory second-factor Email OTP
+    testEmailOutbox.clear();
     const loginRes = await request(app.server)
       .post('/api/auth/login')
       .send({ identifier: 'HOFF999', password: staffPass });
     expect(loginRes.status).toBe(200);
-    const cookies = loginRes.headers['set-cookie'];
+    expect(loginRes.body.mfaRequired).toBe(true);
+    const otpCode = testEmailOutbox.getLatestMessage()!.token;
+
+    const verifyRes = await request(app.server)
+      .post('/api/auth/mfa/verify')
+      .send({ challengeToken: loginRes.body.challengeToken, code: otpCode });
+    expect(verifyRes.status).toBe(200);
+    const cookies = verifyRes.headers['set-cookie'];
     const tokenMatch = Array.isArray(cookies) ? cookies.find((c: string) => c.startsWith('token=')) : null;
     staffToken = tokenMatch ? tokenMatch.split(';')[0] : '';
     expect(staffToken).toBeTruthy();

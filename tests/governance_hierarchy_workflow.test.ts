@@ -47,12 +47,20 @@ describe('DORMEX Phase 2: Stage 2 Authorization & Governance Hierarchy Suite', (
         reason: 'Fall 2026 tenure',
       });
 
-      // Login as Prof. Rao (WRD001)
+      // Login as Prof. Rao (WRD001) via mandatory second-factor OTP
+      const { testEmailOutbox } = await import('../src/auth/service.js');
+      testEmailOutbox.clear();
       const loginRes = await request(app)
         .post('/api/auth/login')
         .send({ identifier: 'WRD001', password: 'password' });
       expect(loginRes.status).toBe(200);
-      const token = loginRes.body.token;
+      expect(loginRes.body.mfaRequired).toBe(true);
+      const otpCode = testEmailOutbox.getLatestMessage()!.token;
+      const verifyRes = await request(app)
+        .post('/api/auth/mfa/verify')
+        .send({ challengeToken: loginRes.body.challengeToken, code: otpCode });
+      expect(verifyRes.status).toBe(200);
+      const token = verifyRes.body.token;
       expect(token).toBeTruthy();
 
       // Check /api/auth/me resolves database-authoritative appointment
@@ -73,11 +81,17 @@ describe('DORMEX Phase 2: Stage 2 Authorization & Governance Hierarchy Suite', (
         reason: 'Fall 2026 tenure',
       });
 
-      // 2. Issue JWT token
+      // 2. Issue JWT token via mandatory second-factor OTP
+      const { testEmailOutbox } = await import('../src/auth/service.js');
+      testEmailOutbox.clear();
       const loginRes = await request(app)
         .post('/api/auth/login')
         .send({ identifier: 'WRD001', password: 'password' });
-      const token = loginRes.body.token;
+      const otpCode = testEmailOutbox.getLatestMessage()!.token;
+      const verifyRes = await request(app)
+        .post('/api/auth/mfa/verify')
+        .send({ challengeToken: loginRes.body.challengeToken, code: otpCode });
+      const token = verifyRes.body.token;
 
       // Token is currently valid
       const meResBefore = await request(app)

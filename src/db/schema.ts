@@ -629,9 +629,25 @@ CREATE TABLE IF NOT EXISTS students (
     gender TEXT NOT NULL DEFAULT 'MALE',
     account_status TEXT NOT NULL DEFAULT 'ACTIVE',
     eligibility_status TEXT NOT NULL DEFAULT 'PENDING',
+    onboarding_status TEXT NOT NULL DEFAULT 'INCOMPLETE',
+    previous_usn TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Historical / Temporary USN Aliases (e.g. 4SI -> 1SI reassignment)
+CREATE TABLE IF NOT EXISTS student_usn_aliases (
+    id TEXT PRIMARY KEY,
+    student_usn TEXT NOT NULL REFERENCES students(usn) ON DELETE CASCADE,
+    alias_usn TEXT UNIQUE NOT NULL,
+    alias_type TEXT NOT NULL DEFAULT 'TEMPORARY_4SI' CHECK (alias_type IN ('TEMPORARY_4SI', 'LATERAL_ENTRY', 'REASSIGNMENT', 'HISTORICAL')),
+    reason TEXT NOT NULL,
+    authorized_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_student_usn_aliases_lookup ON student_usn_aliases(alias_usn);
+CREATE INDEX IF NOT EXISTS idx_student_usn_aliases_student ON student_usn_aliases(student_usn);
 
 -- Yearwise Priority Management by Academic Year, Building & Semester
 CREATE TABLE IF NOT EXISTS student_year_priority (

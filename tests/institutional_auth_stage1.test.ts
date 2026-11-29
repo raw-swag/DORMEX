@@ -345,7 +345,14 @@ describe('DORMEX Stage 1: Modern Institutional Authentication & Credential Moder
         .post('/api/auth/login')
         .send({ identifier: staffId, password: staffPass });
       expect(stLogin.status).toBe(200);
-      expect(stLogin.body.session.collegeId).toBe(staffId);
+      expect(stLogin.body.mfaRequired).toBe(true);
+      const { testEmailOutbox } = await import('../src/auth/service.js');
+      const stOtp = testEmailOutbox.getLatestMessage()!.token;
+      const stVerify = await request(server)
+        .post('/api/auth/mfa/verify')
+        .send({ challengeToken: stLogin.body.challengeToken, code: stOtp });
+      expect(stVerify.status).toBe(200);
+      expect(stVerify.body.session.collegeId).toBe(staffId);
     });
 
     it('fails closed when an ambiguous identifier matches multiple distinct users', async () => {

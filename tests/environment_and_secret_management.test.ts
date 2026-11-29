@@ -23,7 +23,7 @@ describe('DORMEX Environment Configuration & Secret Management Security Suite', 
     it('rejects invalid or unknown NODE_ENV values', () => {
       expect(() => {
         loadServerConfig({ NODE_ENV: 'invalid_env' });
-      }).toThrow(/FATAL_CONFIG_ERROR: Invalid NODE_ENV/);
+      }).toThrow(/FATAL_CONFIG_ERROR: Invalid runtime environment/);
     });
 
     it('rejects invalid PORT numbers outside 1..65535', () => {
@@ -210,12 +210,13 @@ describe('DORMEX Environment Configuration & Secret Management Security Suite', 
       expect(trailingDotCfg.database.isRenderInternal).toBe(true);
       expect(trailingDotCfg.database.rejectUnauthorized).toBe(false);
 
-      // 12. Malformed unparseable URL -> fails closed (never gets internal exemption)
-      const malformedCfg = loadServerConfig({
-        ...baseEnv,
-        DATABASE_URL: 'not-a-valid-url-with-dpg-internal',
-      });
-      expect(malformedCfg.database.isRenderInternal).toBe(false);
+      // 12. Malformed unparseable URL -> fails closed
+      expect(() => {
+        loadServerConfig({
+          ...baseEnv,
+          DATABASE_URL: 'not-a-valid-url-with-dpg-internal',
+        });
+      }).toThrow(/FATAL_DATABASE_CONFIG: Malformed DATABASE_URL/);
 
       // 13. Dynamic explicit override via RENDER_INTERNAL_DB_HOST
       const customInternalCfg = loadServerConfig({
@@ -381,9 +382,13 @@ describe('DORMEX Environment Configuration & Secret Management Security Suite', 
 
       process.env.INITIAL_ADMIN_HASH = 'test_hash';
       const db = getDatabaseService(true);
+      const { runMigrations } = await import('../src/db/schema.js');
+      const { seedDatabase } = await import('../src/db/seed.js');
+      await runMigrations(db);
+      await seedDatabase(db);
       const app = await buildApp(db);
 
-      const validToken = app.jwt.sign({ sub: 'usr_admin', role: 'STUDENT' });
+      const validToken = app.jwt.sign({ sub: 'usr_office', role: 'HOSTEL_OFFICE' });
       const invalidToken = 'malformed.or.invalid.token';
 
       // 1. Scenario 1: Valid cookie + invalid Bearer token + malicious Origin

@@ -78,7 +78,7 @@ describe('DORMEX Stage 4: Institutional Authentication Frontend & End-to-End Int
         });
 
       expect(badVerifyRes.status).toBe(401);
-      expect(badVerifyRes.body.error).toContain('INVALID_MFA_CHALLENGE');
+      expect(badVerifyRes.body.error).toMatch(/INVALID_MFA_CHALLENGE|Invalid email verification code/);
     });
   });
 

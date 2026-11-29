@@ -265,10 +265,16 @@ describe('Hostel Lifecycle & Waiting Room Architecture Integration Suite', () =>
         .send({ identifier: 'DEMO-002', password: 'password2' });
       student2Token = res2.body.token;
 
+      const { testEmailOutbox } = await import('../src/auth/service.js');
+      testEmailOutbox.clear();
       const adminRes = await request(app)
         .post('/api/auth/login')
         .send({ identifier: 'ADM001', password: 'admin123' });
-      adminToken = adminRes.body.token;
+      const adminOtp = testEmailOutbox.getLatestMessage()!.token;
+      const adminVerify = await request(app)
+        .post('/api/auth/mfa/verify')
+        .send({ challengeToken: adminRes.body.challengeToken, code: adminOtp });
+      adminToken = adminVerify.body.token;
 
       // Ensure student 1 has a current confirmed allocation
       await db.query(`DELETE FROM allocations WHERE cycle_id = 'cyc_bvb_pilot_2026' AND student_id = 'prof_demo_001'`);

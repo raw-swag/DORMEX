@@ -20,7 +20,7 @@ import {
   Building2,
   Plus
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext.js';
+import { useAuth, apiFetch } from '../../context/AuthContext.js';
 
 interface College {
   id: string;
@@ -142,10 +142,24 @@ export const ExecutiveCommandCentre: React.FC = () => {
   // Emergency Pause Reason
   const [emergencyReason, setEmergencyReason] = useState('');
 
+  // Dynamic Settings Form State
+  const [turnDurationInput, setTurnDurationInput] = useState<number>(120);
+  const [gracePeriodInput, setGracePeriodInput] = useState<number>(360);
+  const [waitingRoomCapInput, setWaitingRoomCapInput] = useState<number>(20);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Add Staff Form State
+  const [showAddStaff, setShowAddStaff] = useState(false);
+  const [newStaffCollegeId, setNewStaffCollegeId] = useState('');
+  const [newStaffName, setNewStaffName] = useState('');
+  const [newStaffEmail, setNewStaffEmail] = useState('');
+  const [newStaffPassword, setNewStaffPassword] = useState('');
+  const [newStaffRole, setNewStaffRole] = useState('HOSTEL_OFFICE');
+
   const fetchOverview = async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/executive/overview', { credentials: 'include' });
+      const res = await apiFetch('/api/executive/overview', {}, session);
       if (res.ok) {
         const data = await res.json();
         setMetrics(data.metrics);
@@ -156,7 +170,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const fetchColleges = async () => {
     try {
-      const res = await fetch('/api/executive/colleges', { credentials: 'include' });
+      const res = await apiFetch('/api/executive/colleges', {}, session);
       if (res.ok) {
         const data = await res.json();
         setColleges(data.colleges || []);
@@ -166,7 +180,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const fetchStaff = async () => {
     try {
-      const res = await fetch('/api/executive/staff', { credentials: 'include' });
+      const res = await apiFetch('/api/executive/staff', {}, session);
       if (res.ok) {
         const data = await res.json();
         setStaffList(data.staff || []);
@@ -176,7 +190,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const fetchDelegations = async () => {
     try {
-      const res = await fetch('/api/executive/delegations', { credentials: 'include' });
+      const res = await apiFetch('/api/executive/delegations', {}, session);
       if (res.ok) {
         const data = await res.json();
         setDelegations(data.delegations || []);
@@ -186,12 +200,12 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const fetchDatabaseTables = async () => {
     try {
-      const res = await fetch('/api/executive/database/tables', { credentials: 'include' });
+      const res = await apiFetch('/api/executive/database/tables', {}, session);
       if (res.ok) {
         const data = await res.json();
         setTables(data.tables || []);
       }
-      const bkpRes = await fetch('/api/executive/database/backups', { credentials: 'include' });
+      const bkpRes = await apiFetch('/api/executive/database/backups', {}, session);
       if (bkpRes.ok) {
         const bkpData = await bkpRes.json();
         setBackups(bkpData.backups || []);
@@ -201,10 +215,22 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const fetchSettings = async () => {
     try {
-      const res = await fetch('/api/executive/settings', { credentials: 'include' });
+      const res = await apiFetch('/api/executive/settings', {}, session);
       if (res.ok) {
         const data = await res.json();
-        setSettings(data.settings || {});
+        const loaded = data.settings || {};
+        setSettings(loaded);
+        if (loaded.allocation_defaults) {
+          if (typeof loaded.allocation_defaults.turnDurationSeconds === 'number') {
+            setTurnDurationInput(loaded.allocation_defaults.turnDurationSeconds);
+          }
+          if (typeof loaded.allocation_defaults.gracePeriodSeconds === 'number') {
+            setGracePeriodInput(loaded.allocation_defaults.gracePeriodSeconds);
+          }
+          if (typeof loaded.allocation_defaults.waitingRoomCap === 'number') {
+            setWaitingRoomCapInput(loaded.allocation_defaults.waitingRoomCap);
+          }
+        }
       }
     } catch {}
   };
@@ -227,10 +253,9 @@ export const ExecutiveCommandCentre: React.FC = () => {
     }
 
     try {
-      const res = await fetch('/api/executive/colleges', {
+      const res = await apiFetch('/api/executive/colleges', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({
           code: newCollegeCode.trim().toUpperCase(),
           name: newCollegeName.trim(),
@@ -239,7 +264,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
           state: newCollegeState.trim(),
           chiefWardenUserId: newCollegeChiefWarden.trim() || null,
         }),
-      });
+      }, session);
       const data = await res.json();
       if (res.ok) {
         setActionMessage({ type: 'success', text: `College ${data.college.name} (${data.college.code}) registered successfully.` });
@@ -262,12 +287,11 @@ export const ExecutiveCommandCentre: React.FC = () => {
   const handleToggleCollegeActive = async (college: College) => {
     setActionMessage(null);
     try {
-      const res = await fetch(`/api/executive/colleges/${college.id}`, {
+      const res = await apiFetch(`/api/executive/colleges/${college.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ isActive: !college.is_active }),
-      });
+      }, session);
       const data = await res.json();
       if (res.ok) {
         setActionMessage({ type: 'success', text: `Institution ${college.code} ${!college.is_active ? 'activated' : 'deactivated'}.` });
@@ -283,7 +307,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
   const handleInspectTable = async (tableName: string) => {
     setSelectedTable(tableName);
     try {
-      const res = await fetch(`/api/executive/database/tables/${tableName}/rows?pageSize=20`, { credentials: 'include' });
+      const res = await apiFetch(`/api/executive/database/tables/${tableName}/rows?pageSize=20`, {}, session);
       if (res.ok) {
         const data = await res.json();
         setTableRows(data.rows || []);
@@ -295,12 +319,11 @@ export const ExecutiveCommandCentre: React.FC = () => {
     if (!rawSql.trim()) return;
     setActionMessage(null);
     try {
-      const res = await fetch('/api/executive/database/query', {
+      const res = await apiFetch('/api/executive/database/query', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ sql: rawSql, breakGlassConfirmed: breakGlass }),
-      });
+      }, session);
       const data = await res.json();
       if (res.ok) {
         setQueryResult({ rows: data.rows, executionTimeMs: data.executionTimeMs, rowCount: data.rowCount });
@@ -316,12 +339,11 @@ export const ExecutiveCommandCentre: React.FC = () => {
   const handleCreateBackup = async () => {
     setActionMessage(null);
     try {
-      const res = await fetch('/api/executive/database/backups', {
+      const res = await apiFetch('/api/executive/database/backups', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ label: `Chief Warden Snapshot ${new Date().toLocaleTimeString()}` }),
-      });
+      }, session);
       if (res.ok) {
         setActionMessage({ type: 'success', text: 'Database snapshot and SHA-256 manifest created successfully.' });
         fetchDatabaseTables();
@@ -339,10 +361,9 @@ export const ExecutiveCommandCentre: React.FC = () => {
     const expiry = new Date(Date.now() + parseInt(delegationHours, 10) * 3600 * 1000).toISOString();
 
     try {
-      const res = await fetch('/api/executive/delegations', {
+      const res = await apiFetch('/api/executive/delegations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({
           granteeUserId: granteeId,
           permissionAction: permAction,
@@ -350,7 +371,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
           expiresAt: expiry,
           delegationNotes,
         }),
-      });
+      }, session);
       const data = await res.json();
       if (res.ok) {
         setActionMessage({ type: 'success', text: 'Time-bound permission delegation successfully granted.' });
@@ -366,12 +387,11 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const handleRevokeDelegation = async (delegationId: string) => {
     try {
-      const res = await fetch(`/api/executive/delegations/${delegationId}/revoke`, {
+      const res = await apiFetch(`/api/executive/delegations/${delegationId}/revoke`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ revocationReason: 'Administrative early revocation by Chief Warden' }),
-      });
+      }, session);
       if (res.ok) {
         setActionMessage({ type: 'success', text: 'Delegation revoked immediately.' });
         fetchDelegations();
@@ -383,18 +403,86 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const handleForceSessionBump = async (userId: string) => {
     try {
-      const res = await fetch(`/api/executive/staff/${userId}/revoke-sessions`, {
+      const res = await apiFetch(`/api/executive/staff/${userId}/revoke-sessions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ reason: 'Executive security session bump' }),
-      });
+      }, session);
       if (res.ok) {
         setActionMessage({ type: 'success', text: `Prior sessions for user ${userId} revoked.` });
         fetchStaff();
       }
     } catch (e: any) {
       setActionMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  const handleCreateStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionMessage(null);
+    if (!newStaffCollegeId.trim() || !newStaffName.trim() || !newStaffEmail.trim() || !newStaffPassword) {
+      setActionMessage({ type: 'error', text: 'Staff ID, full name, email, and initial password are required.' });
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/executive/staff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          collegeId: newStaffCollegeId.trim().toUpperCase(),
+          fullName: newStaffName.trim(),
+          email: newStaffEmail.trim(),
+          password: newStaffPassword,
+          role: newStaffRole,
+          scopeType: 'SYSTEM',
+        }),
+      }, session);
+      const data = await res.json();
+      if (res.ok) {
+        setActionMessage({ type: 'success', text: `Staff account ${newStaffCollegeId.trim().toUpperCase()} provisioned.` });
+        setShowAddStaff(false);
+        setNewStaffCollegeId('');
+        setNewStaffName('');
+        setNewStaffEmail('');
+        setNewStaffPassword('');
+        fetchStaff();
+      } else {
+        setActionMessage({ type: 'error', text: data.error || 'Failed to create staff account.' });
+      }
+    } catch (e: any) {
+      setActionMessage({ type: 'error', text: e.message });
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionMessage(null);
+    setSavingSettings(true);
+    try {
+      const payload = {
+        turnDurationSeconds: turnDurationInput,
+        gracePeriodSeconds: gracePeriodInput,
+        waitingRoomCap: waitingRoomCapInput,
+      };
+      const res = await apiFetch('/api/executive/settings/allocation_defaults', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          value: payload,
+          description: 'Default allocation cycle turn duration, grace period, and waiting room cap',
+        }),
+      }, session);
+      const data = await res.json();
+      if (res.ok) {
+        setSettings((prev) => ({ ...prev, allocation_defaults: payload }));
+        setActionMessage({ type: 'success', text: 'System allocation settings persisted to database.' });
+      } else {
+        setActionMessage({ type: 'error', text: data.error || 'Failed to save system settings.' });
+      }
+    } catch (e: any) {
+      setActionMessage({ type: 'error', text: e.message });
+    } finally {
+      setSavingSettings(false);
     }
   };
 
@@ -407,12 +495,11 @@ export const ExecutiveCommandCentre: React.FC = () => {
       return;
     }
     try {
-      const res = await fetch('/api/executive/emergency/pause-cycles', {
+      const res = await apiFetch('/api/executive/emergency/pause-cycles', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ reason: emergencyReason }),
-      });
+      }, session);
       const data = await res.json();
       if (res.ok) {
         setActionMessage({ type: 'success', text: `Emergency kill switch activated. ${data.affectedCount} cycle(s) paused.` });
@@ -778,14 +865,81 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
       {/* Tab 2: Staff Management */}
       {activeTab === 'staff' && (
-        <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl overflow-hidden shadow-sm">
-          <div className="p-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#203653] dark:text-white flex items-center gap-2">
-              <Users className="w-4 h-4 text-[#2C8279]" />
-              Hostel Staff Roster & Hierarchy
-            </h2>
-            <span className="text-xs text-stone-500">{staffList.length} total staff accounts</span>
-          </div>
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl overflow-hidden shadow-sm">
+            <div className="p-4 border-b border-stone-200 dark:border-stone-800 flex items-center justify-between">
+              <h2 className="text-sm font-bold text-[#203653] dark:text-white flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#2C8279]" />
+                Hostel Staff Roster &amp; Hierarchy
+              </h2>
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-stone-500">{staffList.length} total staff accounts</span>
+                <button
+                  onClick={() => setShowAddStaff((v) => !v)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#2C8279] hover:bg-[#236b63] text-white text-xs font-semibold rounded-lg transition"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  {showAddStaff ? 'Cancel' : 'Add Staff'}
+                </button>
+              </div>
+            </div>
+
+            {showAddStaff && (
+              <form onSubmit={handleCreateStaff} className="p-4 bg-stone-50 dark:bg-stone-800/40 border-b border-stone-200 dark:border-stone-800 grid grid-cols-1 md:grid-cols-5 gap-3 text-xs">
+                <input
+                  type="text"
+                  required
+                  placeholder="Staff ID (e.g. OFF006)"
+                  value={newStaffCollegeId}
+                  onChange={(e) => setNewStaffCollegeId(e.target.value)}
+                  className="p-2 border border-stone-300 dark:border-stone-700 rounded-lg uppercase bg-white dark:bg-stone-900"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Full Name"
+                  value={newStaffName}
+                  onChange={(e) => setNewStaffName(e.target.value)}
+                  className="p-2 border border-stone-300 dark:border-stone-700 rounded-lg bg-white dark:bg-stone-900"
+                />
+                <input
+                  type="email"
+                  required
+                  placeholder="Institutional Email"
+                  value={newStaffEmail}
+                  onChange={(e) => setNewStaffEmail(e.target.value)}
+                  className="p-2 border border-stone-300 dark:border-stone-700 rounded-lg bg-white dark:bg-stone-900"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  placeholder="Initial Password (min 8)"
+                  value={newStaffPassword}
+                  onChange={(e) => setNewStaffPassword(e.target.value)}
+                  className="p-2 border border-stone-300 dark:border-stone-700 rounded-lg bg-white dark:bg-stone-900"
+                />
+                <div className="flex gap-2">
+                  <select
+                    value={newStaffRole}
+                    onChange={(e) => setNewStaffRole(e.target.value)}
+                    className="flex-1 p-2 border border-stone-300 dark:border-stone-700 rounded-lg bg-white dark:bg-stone-900"
+                  >
+                    <option value="HOSTEL_OFFICE">HOSTEL_OFFICE</option>
+                    <option value="WARDEN">WARDEN</option>
+                    <option value="DEPUTY_WARDEN">DEPUTY_WARDEN</option>
+                    <option value="PROCTOR">PROCTOR</option>
+                    <option value="CHIEF_WARDEN">CHIEF_WARDEN</option>
+                  </select>
+                  <button
+                    type="submit"
+                    className="px-3 py-2 bg-[#203653] hover:bg-[#15253b] text-white font-semibold rounded-lg transition whitespace-nowrap"
+                  >
+                    Create
+                  </button>
+                </div>
+              </form>
+            )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -847,6 +1001,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
               </tbody>
             </table>
           </div>
+        </div>
         </div>
       )}
 
@@ -1175,30 +1330,60 @@ export const ExecutiveCommandCentre: React.FC = () => {
         <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 p-6 rounded-2xl shadow-sm space-y-4">
           <h2 className="text-sm font-bold text-[#203653] dark:text-white flex items-center gap-2">
             <Settings className="w-4 h-4 text-[#2C8279]" />
-            Dynamic System Settings & Quota Policies
+            Dynamic System Settings &amp; Quota Policies
           </h2>
-          <div className="space-y-4 text-xs">
+          <form onSubmit={handleSaveSettings} className="space-y-4 text-xs">
             <div className="p-4 border border-stone-200 dark:border-stone-800 rounded-xl space-y-2">
               <span className="font-bold text-stone-800 dark:text-stone-200">Allocation Turn Parameters</span>
               <p className="text-stone-500 text-[11px]">
                 Default allocation cycle parameters: turn duration, waiting room threshold, and late grace periods.
               </p>
-              <div className="grid grid-cols-3 gap-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
                 <div>
                   <label className="text-[11px] text-stone-500 block mb-1">Turn Duration (s)</label>
-                  <input type="number" defaultValue={120} className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg text-xs" />
+                  <input
+                    type="number"
+                    min={30}
+                    max={3600}
+                    value={turnDurationInput}
+                    onChange={(e) => setTurnDurationInput(parseInt(e.target.value, 10) || 120)}
+                    className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg text-xs bg-white dark:bg-stone-950"
+                  />
                 </div>
                 <div>
                   <label className="text-[11px] text-stone-500 block mb-1">Grace Period (s)</label>
-                  <input type="number" defaultValue={360} className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg text-xs" />
+                  <input
+                    type="number"
+                    min={60}
+                    max={3600}
+                    value={gracePeriodInput}
+                    onChange={(e) => setGracePeriodInput(parseInt(e.target.value, 10) || 360)}
+                    className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg text-xs bg-white dark:bg-stone-950"
+                  />
                 </div>
                 <div>
                   <label className="text-[11px] text-stone-500 block mb-1">Waiting Room Cap</label>
-                  <input type="number" defaultValue={100} className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg text-xs" />
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={waitingRoomCapInput}
+                    onChange={(e) => setWaitingRoomCapInput(parseInt(e.target.value, 10) || 20)}
+                    className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg text-xs bg-white dark:bg-stone-950"
+                  />
                 </div>
               </div>
+              <div className="pt-3 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="px-4 py-2 bg-[#2C8279] hover:bg-[#236b63] disabled:opacity-60 text-white font-semibold rounded-lg transition"
+                >
+                  {savingSettings ? 'Saving...' : 'Save Settings'}
+                </button>
+              </div>
             </div>
-          </div>
+          </form>
         </div>
       )}
 

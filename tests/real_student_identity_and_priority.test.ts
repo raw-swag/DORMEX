@@ -35,10 +35,10 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
         });
 
       expect(res.status).toBe(201);
-      expect(res.body.usn).toBe('1SI25CS001');
-      expect(res.body.admission_year).toBe(2025);
-      expect(res.body.branch).toBe('CS');
-      expect(res.body.account_status).toBe('ACTIVE');
+      expect(res.body.student.usn).toBe('1SI25CS001');
+      expect(res.body.student.admission_year).toBe(2025);
+      expect(res.body.student.branch).toBe('CS');
+      expect(res.body.student.account_status).toBe('ACTIVE');
 
       // Verify row in database
       const dbCheck = await db.query('SELECT * FROM students WHERE usn = $1', ['1SI25CS001']);

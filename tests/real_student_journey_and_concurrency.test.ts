@@ -35,7 +35,7 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
         });
 
       expect(regRes.status).toBe(201);
-      expect(regRes.body.usn).toBe('1SI25CS088');
+      expect(regRes.body.student.usn).toBe('1SI25CS088');
 
       // 2. Query /api/auth/me using authenticated student user id
       const meRes = await request(app)
@@ -120,9 +120,9 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
     it('executes full student journey: accept terms, join queue, receive turn, confirm seat', async () => {
       const studentProfileId = 'prof_1si25cs088';
 
-      // 1. Mark eligibility as ELIGIBLE
-      await db.query(`UPDATE student_profiles SET eligibility_status = 'ELIGIBLE' WHERE id = $1`, [studentProfileId]);
-      await db.query(`UPDATE students SET eligibility_status = 'ELIGIBLE' WHERE usn = '1SI25CS088'`);
+      // 1. Mark eligibility as ELIGIBLE and onboarding COMPLETE
+      await db.query(`UPDATE student_profiles SET eligibility_status = 'ELIGIBLE', profile_submitted = TRUE, profile_status = 'COMPLETE' WHERE id = $1`, [studentProfileId]);
+      await db.query(`UPDATE students SET eligibility_status = 'ELIGIBLE', onboarding_status = 'COMPLETE' WHERE usn = '1SI25CS088'`);
 
       // 2. Accept terms
       const pubTerms = await db.query(`SELECT id, version FROM terms_documents WHERE is_published = TRUE LIMIT 1`);
@@ -223,8 +223,9 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
         ON CONFLICT (id) DO NOTHING
       `);
 
-      // Set eligibility and terms
-      await db.query(`UPDATE student_profiles SET eligibility_status = 'ELIGIBLE' WHERE id = 'prof_1si25cs077'`);
+      // Set eligibility, onboarding complete, and terms
+      await db.query(`UPDATE student_profiles SET eligibility_status = 'ELIGIBLE', profile_submitted = TRUE, profile_status = 'COMPLETE' WHERE id = 'prof_1si25cs077'`);
+      await db.query(`UPDATE students SET eligibility_status = 'ELIGIBLE', onboarding_status = 'COMPLETE' WHERE usn = '1SI25CS077'`);
       const pubTerms = await db.query(`SELECT id, version FROM terms_documents WHERE is_published = TRUE LIMIT 1`);
       const termDocId = pubTerms.rows[0]?.id || 'terms_v1';
       const termVer = pubTerms.rows[0]?.version || 1;
@@ -336,7 +337,8 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
           gender: 'MALE',
         });
 
-      await db.query(`UPDATE student_profiles SET eligibility_status = 'ELIGIBLE' WHERE id = 'prof_1si25cs055'`);
+      await db.query(`UPDATE student_profiles SET eligibility_status = 'ELIGIBLE', profile_submitted = TRUE, profile_status = 'COMPLETE' WHERE id = 'prof_1si25cs055'`);
+      await db.query(`UPDATE students SET eligibility_status = 'ELIGIBLE', onboarding_status = 'COMPLETE' WHERE usn = '1SI25CS055'`);
       const pubTerms = await db.query(`SELECT id, version FROM terms_documents WHERE is_published = TRUE LIMIT 1`);
       const termDocId = pubTerms.rows[0]?.id || 'terms_v1';
       const termVer = pubTerms.rows[0]?.version || 1;

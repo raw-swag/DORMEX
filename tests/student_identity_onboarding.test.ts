@@ -23,18 +23,22 @@ describe('DORMEX — Student Identity, Aliases & Mandatory Onboarding Suite', ()
     app = await buildApp(db);
     await app.ready();
 
-    // Ensure student_usn_aliases table exists in test DB fixture
-    await db.query(`
-      CREATE TABLE IF NOT EXISTS student_usn_aliases (
-          id TEXT PRIMARY KEY,
-          student_usn TEXT NOT NULL REFERENCES students(usn) ON DELETE CASCADE,
-          alias_usn TEXT UNIQUE NOT NULL,
-          alias_type TEXT NOT NULL DEFAULT 'TEMPORARY_4SI',
-          reason TEXT NOT NULL,
-          authorized_by TEXT REFERENCES users(id) ON DELETE SET NULL,
-          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-      )
-    `);
+    // Ensure student_usn_aliases table exists in test DB fixture (if not already created by runMigrations)
+    try {
+      await db.query(`
+        CREATE TABLE IF NOT EXISTS student_usn_aliases (
+            id TEXT PRIMARY KEY,
+            student_usn TEXT NOT NULL REFERENCES students(usn) ON DELETE CASCADE,
+            alias_usn TEXT UNIQUE NOT NULL,
+            alias_type TEXT NOT NULL DEFAULT 'TEMPORARY_4SI',
+            reason TEXT NOT NULL,
+            authorized_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+    } catch {
+      // Already created by runMigrations(db)
+    }
 
     // Ensure migration 062 columns exist on student_profiles in test schema
     await db.query(`ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS profile_status TEXT NOT NULL DEFAULT 'INCOMPLETE'`);

@@ -396,7 +396,9 @@ describe('DORMEX First Administrator Bootstrap & Migration Reconciliation Suite'
       expect(badLogin.statusCode).toBe(401);
       expect(badLogin.json().error).toContain('UNAUTHORIZED: Invalid credentials');
 
-      // 2. Correct password via Staff ID succeeds
+      // 2. Correct password via Staff ID triggers mandatory Email OTP, then verifies into SUPER_ADMIN session
+      const { testEmailOutbox } = await import('../src/auth/service.js');
+      testEmailOutbox.clear();
       const goodLogin = await fastifyApp.inject({
         method: 'POST',
         url: '/api/auth/login',
@@ -404,37 +406,62 @@ describe('DORMEX First Administrator Bootstrap & Migration Reconciliation Suite'
       });
 
       expect(goodLogin.statusCode).toBe(200);
-      const goodBody = goodLogin.json();
+      expect(goodLogin.json().mfaRequired).toBe(true);
+      const goodOtp = testEmailOutbox.getLatestMessage()!.token;
+
+      const goodVerify = await fastifyApp.inject({
+        method: 'POST',
+        url: '/api/auth/mfa/verify',
+        payload: { challengeToken: goodLogin.json().challengeToken, code: goodOtp },
+      });
+
+      expect(goodVerify.statusCode).toBe(200);
+      const goodBody = goodVerify.json();
       expect(goodBody.session.role).toBe('SUPER_ADMIN');
       expect(goodBody.session.collegeId).toBe('ADM001');
 
       // Verify Set-Cookie header is returned with HttpOnly token
-      const cookieHeader = goodLogin.headers['set-cookie'];
+      const cookieHeader = goodVerify.headers['set-cookie'];
       expect(cookieHeader).toBeDefined();
       const tokenCookie = (Array.isArray(cookieHeader) ? cookieHeader : [cookieHeader]).find((c: string) => c.startsWith('token='));
       expect(tokenCookie).toBeDefined();
       expect(tokenCookie).toContain('HttpOnly');
 
-      // 3. Login via Email also succeeds
+      // 3. Login via Email also succeeds via Email OTP
+      testEmailOutbox.clear();
       const emailLogin = await fastifyApp.inject({
         method: 'POST',
         url: '/api/auth/login',
         payload: { identifier: adminCredentials.email, password: adminCredentials.password },
       });
-
       expect(emailLogin.statusCode).toBe(200);
-      expect(emailLogin.json().session.role).toBe('SUPER_ADMIN');
+      const emailOtp = testEmailOutbox.getLatestMessage()!.token;
+      const emailVerify = await fastifyApp.inject({
+        method: 'POST',
+        url: '/api/auth/mfa/verify',
+        payload: { challengeToken: emailLogin.json().challengeToken, code: emailOtp },
+      });
+      expect(emailVerify.statusCode).toBe(200);
+      expect(emailVerify.json().session.role).toBe('SUPER_ADMIN');
     });
 
     it('restores authenticated session via HttpOnly cookie at GET /api/auth/me', async () => {
+      const { testEmailOutbox } = await import('../src/auth/service.js');
+      testEmailOutbox.clear();
       // Log in
       const loginRes = await fastifyApp.inject({
         method: 'POST',
         url: '/api/auth/login',
         payload: { identifier: 'ADM001', password: adminCredentials.password },
       });
+      const otpCode = testEmailOutbox.getLatestMessage()!.token;
+      const verifyRes = await fastifyApp.inject({
+        method: 'POST',
+        url: '/api/auth/mfa/verify',
+        payload: { challengeToken: loginRes.json().challengeToken, code: otpCode },
+      });
 
-      const cookieHeader = loginRes.headers['set-cookie'];
+      const cookieHeader = verifyRes.headers['set-cookie'];
 
       // Send GET /api/auth/me with session cookie
       const meRes = await fastifyApp.inject({
@@ -452,13 +479,21 @@ describe('DORMEX First Administrator Bootstrap & Migration Reconciliation Suite'
     });
 
     it('enforces SUPER_ADMIN authorization boundaries: full access to admin operations and audit trail', async () => {
+      const { testEmailOutbox } = await import('../src/auth/service.js');
+      testEmailOutbox.clear();
       const loginRes = await fastifyApp.inject({
         method: 'POST',
         url: '/api/auth/login',
         payload: { identifier: 'ADM001', password: adminCredentials.password },
       });
+      const otpCode = testEmailOutbox.getLatestMessage()!.token;
+      const verifyRes = await fastifyApp.inject({
+        method: 'POST',
+        url: '/api/auth/mfa/verify',
+        payload: { challengeToken: loginRes.json().challengeToken, code: otpCode },
+      });
 
-      const cookieHeader = loginRes.headers['set-cookie'];
+      const cookieHeader = verifyRes.headers['set-cookie'];
       const headers = {
         cookie: Array.isArray(cookieHeader) ? cookieHeader.join('; ') : cookieHeader,
       };

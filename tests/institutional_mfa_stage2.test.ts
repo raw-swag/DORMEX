@@ -308,10 +308,11 @@ describe('DORMEX Stage 2: TOTP MFA, Cryptographic Protection & Step-up Authoriza
       const step = getCurrentTimestep();
       await authService.finalizeMfaEnrollment(userId, computeTotpCode(init.base32Secret, step));
 
-      // 1. Login with password
+      // 1. Login with password (requesting TOTP verification)
       const loginRes = await fastifyApp.inject({
         method: 'POST',
         url: '/api/auth/login',
+        headers: { 'x-require-mfa': 'true' },
         payload: {
           identifier: 'ADM_MFA_01',
           password: 'AdminSecure#2026!',

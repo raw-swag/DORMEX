@@ -31,6 +31,13 @@ export class TestEmailProvider implements EmailServiceProvider {
   readonly name = 'TEST_IN_MEMORY';
 
   async sendEmail(payload: EmailDeliveryPayload): Promise<EmailDeliveryResult> {
+    if (process.env.SIMULATE_SMTP_FAILURE === 'true') {
+      return {
+        success: false,
+        error: 'SIMULATED_SMTP_DELIVERY_FAILURE',
+        provider: this.name,
+      };
+    }
     const messageId = `msg_test_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     return {
       success: true,

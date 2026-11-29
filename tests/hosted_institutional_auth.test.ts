@@ -2,18 +2,27 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { getDatabaseService, resetDatabaseInstance } from '../src/db/index.js';
+import { runMigrations } from '../src/db/schema.js';
+import { seedDatabase } from '../src/db/seed.js';
+import { resetServerConfig } from '../src/config/index.js';
+import { testEmailOutbox } from '../src/auth/service.js';
 
 describe('DORMEX Hosted Institutional Sign In & Direct Access Suite', () => {
   let app: FastifyInstance;
   let db: any;
   const originalEnv = process.env.NODE_ENV;
   const originalAppEnv = process.env.DORMEX_APP_ENV;
+  const originalDbUrl = process.env.DATABASE_URL;
 
   beforeAll(async () => {
     process.env.NODE_ENV = 'development';
     process.env.DORMEX_APP_ENV = 'staging';
+    delete process.env.DATABASE_URL;
+    resetServerConfig();
     resetDatabaseInstance();
     db = getDatabaseService(true);
+    await runMigrations(db);
+    await seedDatabase(db);
     app = await buildApp(db);
     await app.ready();
   });
@@ -21,6 +30,12 @@ describe('DORMEX Hosted Institutional Sign In & Direct Access Suite', () => {
   afterAll(async () => {
     process.env.NODE_ENV = originalEnv;
     process.env.DORMEX_APP_ENV = originalAppEnv;
+    if (originalDbUrl !== undefined) {
+      process.env.DATABASE_URL = originalDbUrl;
+    } else {
+      delete process.env.DATABASE_URL;
+    }
+    resetServerConfig();
     if (app) {
       await app.close();
     }
@@ -63,7 +78,8 @@ describe('DORMEX Hosted Institutional Sign In & Direct Access Suite', () => {
     expect(cookie.httpOnly).toBe(true);
   });
 
-  it('4. Authenticates administrative demo account (ADM001 -> admin123) with CHIEF_WARDEN role and SYSTEM scope', async () => {
+  it('4. Authenticates administrative demo account (ADM001 -> admin123) via mandatory second-factor OTP with CHIEF_WARDEN role and SYSTEM scope', async () => {
+    testEmailOutbox.clear();
     const loginRes = await app.inject({
       method: 'POST',
       url: '/api/auth/login',
@@ -71,14 +87,26 @@ describe('DORMEX Hosted Institutional Sign In & Direct Access Suite', () => {
     });
 
     expect(loginRes.statusCode).toBe(200);
-    const body = loginRes.json();
+    const loginBody = loginRes.json();
+    expect(loginBody.mfaRequired).toBe(true);
+    const otpCode = testEmailOutbox.getLatestMessage()!.token;
+
+    const verifyRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/mfa/verify',
+      payload: { challengeToken: loginBody.challengeToken, code: otpCode },
+    });
+
+    expect(verifyRes.statusCode).toBe(200);
+    const body = verifyRes.json();
     expect(body.session.collegeId).toBe('ADM001');
     expect(body.session.role).toBe('CHIEF_WARDEN');
     expect(body.session.scopeType).toBe('SYSTEM');
     expect(body.session.role).not.toBe('SUPER_ADMIN');
   });
 
-  it('5. Authenticates hostel office demo account (OFF001 -> office123) with HOSTEL_OFFICE role and SYSTEM scope', async () => {
+  it('5. Authenticates hostel office demo account (OFF001 -> office123) via mandatory second-factor OTP with HOSTEL_OFFICE role and SYSTEM scope', async () => {
+    testEmailOutbox.clear();
     const loginRes = await app.inject({
       method: 'POST',
       url: '/api/auth/login',
@@ -86,7 +114,18 @@ describe('DORMEX Hosted Institutional Sign In & Direct Access Suite', () => {
     });
 
     expect(loginRes.statusCode).toBe(200);
-    const body = loginRes.json();
+    const loginBody = loginRes.json();
+    expect(loginBody.mfaRequired).toBe(true);
+    const otpCode = testEmailOutbox.getLatestMessage()!.token;
+
+    const verifyRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/mfa/verify',
+      payload: { challengeToken: loginBody.challengeToken, code: otpCode },
+    });
+
+    expect(verifyRes.statusCode).toBe(200);
+    const body = verifyRes.json();
     expect(body.session.collegeId).toBe('OFF001');
     expect(body.session.role).toBe('HOSTEL_OFFICE');
     expect(body.session.scopeType).toBe('SYSTEM');
