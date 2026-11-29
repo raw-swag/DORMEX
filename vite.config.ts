@@ -50,7 +50,7 @@ export default defineConfig(({ mode }) => {
       }
 
       const host = parsed.hostname.toLowerCase();
-      const forbiddenProdHosts = ['dormex-api-s4qq.onrender.com', 'dormex.sit.ac.in', 'dormex-api.sit.ac.in'];
+      const forbiddenProdHosts = ['dormex-api.onrender.com', 'dormex-api-s4qq.onrender.com', 'dormex.sit.ac.in', 'dormex-api.sit.ac.in'];
       if (forbiddenProdHosts.some(ph => host === ph || host.endsWith(`.${ph}`))) {
         throw new Error(
           `FATAL_BUILD_ERROR: Vercel staging deployment cannot configure VITE_API_BASE_URL targeting production backend '${host}'. Build aborted.`

@@ -64,6 +64,7 @@ export interface ServerConfig {
  */
 export const PRODUCTION_DEFAULT_ALLOWED_ORIGINS = [
   'https://dormex-sit.vercel.app',
+  'https://dormex-api.onrender.com',
   'https://dormex-api-s4qq.onrender.com',
 ];
 

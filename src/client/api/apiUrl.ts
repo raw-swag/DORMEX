@@ -20,6 +20,7 @@ declare const __DORMEX_VITE_APP_ENV__: string;
 declare const __DORMEX_VITE_API_BASE_URL__: string;
 
 export const KNOWN_PRODUCTION_BACKEND_HOSTS = [
+  'dormex-api.onrender.com',
   'dormex-api-s4qq.onrender.com',
   'dormex.sit.ac.in',
   'dormex-api.sit.ac.in',
