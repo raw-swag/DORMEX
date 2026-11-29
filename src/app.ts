@@ -2278,8 +2278,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       // To prevent waiting out the wall clock when the current student completes early
       const sessRes = await database.query('SELECT pool_id FROM booking_sessions WHERE id = $1', [req.params.id]);
       if (sessRes.rows.length > 0 && sessRes.rows[0].pool_id) {
-        // Asynchronously advance to the next waiting student without blocking the confirmation response
-        allocationEngine.advancePoolTurn(sessRes.rows[0].pool_id).catch(() => {});
+        await allocationEngine.advancePoolTurn(sessRes.rows[0].pool_id).catch(() => {});
       }
 
       return reply.send(result);

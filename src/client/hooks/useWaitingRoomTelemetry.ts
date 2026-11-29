@@ -18,6 +18,7 @@ export interface StudentTelemetryState {
   priorityWindowClosesAt: string | null;
   isPriorityWindowClosed: boolean;
   studentQueue: {
+    poolId?: string;
     status: 'WAITING' | 'ADMITTED' | 'ACTIVE_TURN' | 'CONFIRMED' | 'SKIPPED' | 'CANCELLED';
     priorityNumber: number;
     queuePosition: number;
@@ -28,6 +29,9 @@ export interface StudentTelemetryState {
   activeTurn: {
     hasActiveTurn: boolean;
     turnOwnerId?: string;
+    sessionId?: string;
+    poolId?: string;
+    startedAt?: string;
     isMyTurn: boolean;
     remainingSeconds: number;
     expiresAt?: string;

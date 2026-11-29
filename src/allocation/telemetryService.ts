@@ -20,6 +20,7 @@ export interface StudentTelemetryState {
   
   // Student-isolated queue telemetry (null if student not in queue)
   studentQueue: {
+    poolId?: string;
     status: 'WAITING' | 'ADMITTED' | 'ACTIVE_TURN' | 'CONFIRMED' | 'SKIPPED' | 'CANCELLED';
     priorityNumber: number;
     queuePosition: number; // 1-based position among WAITING candidates
@@ -32,6 +33,9 @@ export interface StudentTelemetryState {
   activeTurn: {
     hasActiveTurn: boolean;
     turnOwnerId?: string; // only populated if it is THIS student
+    sessionId?: string;   // only populated if it is THIS student
+    poolId?: string;      // only populated if it is THIS student
+    startedAt?: string;   // only populated if it is THIS student
     isMyTurn: boolean;
     remainingSeconds: number;
     expiresAt?: string;
@@ -95,17 +99,48 @@ export class WaitingRoomTelemetryService extends EventEmitter {
     const totalAdmitted = admittedCount + activeTurnCount;
     const totalConfirmed = parseInt(countsRes.rows[0]?.confirmed_count || '0', 10);
 
-    // Active session telemetry
-    const sessRes = await this.db.query(
-      `SELECT id, student_id, started_at, expires_at, idempotency_key
-       FROM booking_sessions
-       WHERE cycle_id = $1 AND status = 'ACTIVE'
-       LIMIT 1`,
-      [cycleId]
-    );
+    // Student-specific queue entry lookup first so active-turn & queue position are scoped to student's pool
+    let myEntry: any = null;
+    if (studentProfileId) {
+      const myEntryRes = await this.db.query(
+        `SELECT wre.id, wre.pool_id, wre.status, wre.priority_number, wre.joined_at,
+                sp.quota_category, sp.assigned_priority,
+                syp.assigned_priority as yearwise_priority
+         FROM waiting_room_entries wre
+         JOIN student_profiles sp ON wre.student_id = sp.id
+         LEFT JOIN students st ON sp.college_id = st.usn OR sp.user_id = st.user_id
+         LEFT JOIN student_year_priority syp ON (st.usn = syp.student_usn OR sp.college_id = syp.student_usn)
+              AND syp.academic_year = sp.academic_year
+         WHERE wre.cycle_id = $1 AND wre.student_id = $2`,
+        [cycleId, studentProfileId]
+      );
+      if (myEntryRes.rows.length > 0) {
+        myEntry = myEntryRes.rows[0];
+      }
+    }
+
+    // Active session telemetry (prioritize the calling student's own active session or pool)
+    const sessRes = myEntry?.pool_id
+      ? await this.db.query(
+          `SELECT id, pool_id, student_id, started_at, expires_at, idempotency_key
+           FROM booking_sessions
+           WHERE cycle_id = $1 AND pool_id = $2 AND status = 'ACTIVE'
+           LIMIT 1`,
+          [cycleId, myEntry.pool_id]
+        )
+      : await this.db.query(
+          `SELECT id, pool_id, student_id, started_at, expires_at, idempotency_key
+           FROM booking_sessions
+           WHERE cycle_id = $1 AND status = 'ACTIVE'
+           LIMIT 1`,
+          [cycleId]
+        );
 
     let hasActiveTurn = false;
     let turnOwnerId: string | undefined = undefined;
+    let mySessionId: string | undefined = undefined;
+    let myPoolId: string | undefined = undefined;
+    let myStartedAt: string | undefined = undefined;
     let isMyTurn = false;
     let remainingSeconds = 0;
     let expiresAt: string | undefined = undefined;
@@ -115,6 +150,9 @@ export class WaitingRoomTelemetryService extends EventEmitter {
       const sess = sessRes.rows[0];
       if (studentProfileId && sess.student_id === studentProfileId) {
         turnOwnerId = studentProfileId;
+        mySessionId = sess.id;
+        myPoolId = sess.pool_id;
+        myStartedAt = sess.started_at;
         isMyTurn = true;
       }
       expiresAt = sess.expires_at;
@@ -129,82 +167,68 @@ export class WaitingRoomTelemetryService extends EventEmitter {
     // Student-specific queue position and wait estimation
     let studentQueue: StudentTelemetryState['studentQueue'] = null;
 
-    if (studentProfileId) {
-      const myEntryRes = await this.db.query(
-        `SELECT wre.id, wre.status, wre.priority_number, wre.joined_at,
-                sp.quota_category, sp.assigned_priority,
-                syp.assigned_priority as yearwise_priority
-         FROM waiting_room_entries wre
-         JOIN student_profiles sp ON wre.student_id = sp.id
-         LEFT JOIN students st ON sp.college_id = st.usn OR sp.user_id = st.user_id
-         LEFT JOIN student_year_priority syp ON (st.usn = syp.student_usn OR sp.college_id = syp.student_usn)
-              AND syp.academic_year = sp.academic_year
-         WHERE wre.cycle_id = $1 AND wre.student_id = $2`,
-        [cycleId, studentProfileId]
-      );
+    if (myEntry) {
+      const status = myEntry.status;
 
-      if (myEntryRes.rows.length > 0) {
-        const myEntry = myEntryRes.rows[0];
-        const status = myEntry.status;
-
-        if (status === 'WAITING') {
-          // Calculate exact 1-based queue position relative to other WAITING entries
-          // ordered identically to authoritative engine: priority ASC, joined_at ASC, college_id ASC, id ASC
-          const myEffectivePriority = myEntry.yearwise_priority || myEntry.assigned_priority || myEntry.priority_number;
-          
-          const aheadRes = await this.db.query(
-            `SELECT COUNT(*) as count_ahead
-             FROM waiting_room_entries wre
-             JOIN student_profiles sp ON wre.student_id = sp.id
-             LEFT JOIN students st ON sp.college_id = st.usn OR sp.user_id = st.user_id
-             LEFT JOIN student_year_priority syp ON (st.usn = syp.student_usn OR sp.college_id = syp.student_usn)
-                  AND syp.academic_year = sp.academic_year
-             WHERE wre.cycle_id = $1 AND wre.status = 'WAITING'
-               AND (
-                 COALESCE(syp.assigned_priority, sp.assigned_priority, wre.priority_number) < $2
-                 OR (
-                   COALESCE(syp.assigned_priority, sp.assigned_priority, wre.priority_number) = $2
-                   AND (
-                     wre.joined_at < $3
-                     OR (wre.joined_at = $3 AND wre.id < $4)
-                   )
+      if (status === 'WAITING') {
+        // Calculate exact 1-based queue position relative to other WAITING entries in the same pool
+        // ordered identically to authoritative engine: priority ASC, joined_at ASC, college_id ASC, id ASC
+        const myEffectivePriority = myEntry.yearwise_priority || myEntry.assigned_priority || myEntry.priority_number;
+        
+        const aheadRes = await this.db.query(
+          `SELECT COUNT(*) as count_ahead
+           FROM waiting_room_entries wre
+           JOIN student_profiles sp ON wre.student_id = sp.id
+           LEFT JOIN students st ON sp.college_id = st.usn OR sp.user_id = st.user_id
+           LEFT JOIN student_year_priority syp ON (st.usn = syp.student_usn OR sp.college_id = syp.student_usn)
+                AND syp.academic_year = sp.academic_year
+           WHERE wre.cycle_id = $1 AND wre.pool_id = $5 AND wre.status = 'WAITING'
+             AND (
+               COALESCE(syp.assigned_priority, sp.assigned_priority, wre.priority_number) < $2
+               OR (
+                 COALESCE(syp.assigned_priority, sp.assigned_priority, wre.priority_number) = $2
+                 AND (
+                   wre.joined_at < $3
+                   OR (wre.joined_at = $3 AND wre.id < $4)
                  )
-               )`,
-            [cycleId, myEffectivePriority, myEntry.joined_at, myEntry.id]
-          );
+               )
+             )`,
+          [cycleId, myEffectivePriority, myEntry.joined_at, myEntry.id, myEntry.pool_id]
+        );
 
-          const countAhead = parseInt(aheadRes.rows[0]?.count_ahead || '0', 10);
-          const queuePosition = countAhead + 1;
-          const isTop5 = queuePosition <= 5;
+        const countAhead = parseInt(aheadRes.rows[0]?.count_ahead || '0', 10);
+        const queuePosition = countAhead + 1;
+        const isTop5 = queuePosition <= 5;
 
-          // Estimated wait: (active turn remaining) + (count ahead admitted or waiting * turn duration)
-          // Conservative estimate assumes standard turn duration
-          const estimatedWaitSeconds = remainingSeconds + (countAhead * turnDuration);
+        // Estimated wait: (active turn remaining) + (count ahead * turn duration)
+        const estimatedWaitSeconds = remainingSeconds + (countAhead * turnDuration);
 
-          studentQueue = {
-            status: 'WAITING',
-            priorityNumber: myEffectivePriority,
-            queuePosition,
-            isTop5,
-            estimatedWaitSeconds,
-          };
-        } else if (status === 'ADMITTED') {
-          studentQueue = {
-            status: 'ADMITTED',
-            priorityNumber: myEntry.priority_number,
-            queuePosition: 0,
-            isTop5: true,
-            estimatedWaitSeconds: remainingSeconds,
-          };
-        } else {
-          studentQueue = {
-            status,
-            priorityNumber: myEntry.priority_number,
-            queuePosition: 0,
-            isTop5: false,
-            estimatedWaitSeconds: 0,
-          };
-        }
+        studentQueue = {
+          poolId: myEntry.pool_id,
+          status: 'WAITING',
+          priorityNumber: myEffectivePriority,
+          queuePosition,
+          isTop5,
+          estimatedWaitSeconds,
+        };
+      } else if (status === 'ADMITTED') {
+        studentQueue = {
+          poolId: myEntry.pool_id,
+          status: 'ADMITTED',
+          priorityNumber: myEntry.priority_number,
+          queuePosition: 0,
+          isTop5: true,
+          estimatedWaitSeconds: remainingSeconds,
+        };
+      } else {
+        studentQueue = {
+          poolId: myEntry.pool_id,
+          status,
+          priorityNumber: myEntry.priority_number,
+          queuePosition: 0,
+          isTop5: false,
+          estimatedWaitSeconds: 0,
+        };
       }
     }
 
@@ -227,6 +251,9 @@ export class WaitingRoomTelemetryService extends EventEmitter {
       activeTurn: {
         hasActiveTurn,
         turnOwnerId,
+        sessionId: mySessionId,
+        poolId: myPoolId,
+        startedAt: myStartedAt,
         isMyTurn,
         remainingSeconds,
         expiresAt,

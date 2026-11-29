@@ -54,6 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 ### Fixed
+- **Waiting Room, Turn Lifecycle & Frontend Hydration**:
+  - **Initial Waiting Room Admission on Cycle Start (`src/allocation/engine.ts`)**: Updated `startCycle()` to invoke `triggerRollingRefill()` up to cycle capacity (`max_admitted_capacity`), ensuring eligible `WAITING` candidates are immediately promoted into the `ADMITTED` window when an administrator starts a cycle.
+  - **Pause/Resume Remaining-Seconds Preservation (`src/allocation/engine.ts`)**: Updated `resumeCycle()` to clear `PAUSED_REMAINING:<sec>` from `booking_sessions.idempotency_key` upon resume so subsequent pauses freeze the newly remaining turn duration instead of reusing stale pause snapshots.
+  - **Seamless Turn Expiry Advancement (`src/allocation/engine.ts`)**: Updated `getActiveTurn()` so that when an expired turn triggers `advancePoolTurn()`, the newly promoted active turn and candidate metadata are immediately returned instead of a transient `hasActiveTurn: false` response.
+  - **Synchronous Post-Confirm Turn Handoff (`src/app.ts`)**: Awaited `allocationEngine.advancePoolTurn()` inside `POST /api/booking-sessions/:id/confirm-seat` so the next candidate's turn is committed and broadcasted before the confirmation response returns.
+  - **Multi-Pool Telemetry Isolation (`src/allocation/telemetryService.ts`)**: Scoped `getStudentWaitingRoomState()` active-session lookups and `WAITING` queue-ahead counts to the student's own `pool_id`, and included `poolId`/`sessionId`/`startedAt` for the active turn owner.
+  - **Page-Refresh & SSE Turn Hydration (`src/client/hooks/useWaitingRoomTelemetry.ts`, `src/client/components/StudentAllocationView.tsx`)**: Hydrated `waitingEntry` and `activeSession` directly from authoritative waiting-room telemetry so students retain their queue state and active turn selection ability across page refreshes and instant SSE handoffs, and triggered immediate status refresh on local countdown expiry.
 - **Backend Allotment Functionality & Turn Lifecycle**:
   - **Dev Environment Privileged MFA Token Handling (`buildApp`)**: Updated `src/app.ts` to grant valid MFA claims for privileged institutional accounts in local and development environments (`NODE_ENV !== 'production'`), resolving `FORBIDDEN: MFA_STEPUP_REQUIRED` barriers during manual admin cycle activation without compromising strict production step-up enforcement.
   - **Student Profile Reseed Conflict Resolution (`seedDatabase`)**: Updated `src/db/seed.ts` `ON CONFLICT (id) DO UPDATE` to synchronize `academic_year` and `quota_category` for canonical demo records, ensuring `DEMO-001` through `DEMO-030` remain correctly aligned with active pilot allocation pools.

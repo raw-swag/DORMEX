@@ -364,12 +364,52 @@ export const StudentAllocationView: React.FC<StudentAllocationViewProps> = ({ in
       if (diff === 0) {
         setActiveSession(null);
         setErrorMsg('Your turn selection window has expired.');
+        refreshStatus();
       }
     };
     tick();
     const tInterval = setInterval(tick, 1000);
     return () => clearInterval(tInterval);
   }, [activeSession?.expiresAt, availableCycles, cycleId]);
+
+  // Hydrate waitingEntry & activeSession from authoritative telemetry (survives page refresh & instant SSE turn handoff)
+  useEffect(() => {
+    if (!telemetry || !session?.profileId) return;
+
+    if (telemetry.studentQueue) {
+      const q = telemetry.studentQueue;
+      if (q.status === 'CANCELLED' || q.status === 'SKIPPED') {
+        if (waitingEntry && waitingEntry.status !== q.status) {
+          setWaitingEntry(null);
+        }
+      } else if (!waitingEntry || waitingEntry.status !== q.status || (q.poolId && waitingEntry.poolId !== q.poolId)) {
+        setWaitingEntry({
+          entryId: waitingEntry?.entryId || `wre_${cycleId}_${session.profileId}`,
+          cycleId,
+          poolId: q.poolId || waitingEntry?.poolId || '',
+          status: q.status,
+          priorityNumber: q.priorityNumber,
+        });
+      }
+    }
+
+    if (telemetry.activeTurn?.isMyTurn && telemetry.activeTurn.sessionId && telemetry.activeTurn.expiresAt) {
+      if (!activeSession || activeSession.sessionId !== telemetry.activeTurn.sessionId || activeSession.expiresAt !== telemetry.activeTurn.expiresAt) {
+        setActiveSession({
+          sessionId: telemetry.activeTurn.sessionId,
+          cycleId,
+          poolId: telemetry.activeTurn.poolId || telemetry.studentQueue?.poolId || '',
+          studentId: session.profileId,
+          status: 'ACTIVE',
+          startedAt: telemetry.activeTurn.startedAt || new Date().toISOString(),
+          expiresAt: telemetry.activeTurn.expiresAt,
+          remainingSeconds: telemetry.activeTurn.remainingSeconds,
+        });
+      }
+    } else if (telemetry.activeTurn && !telemetry.activeTurn.isMyTurn && activeSession && !telemetry.isPaused) {
+      setActiveSession(null);
+    }
+  }, [telemetry, session?.profileId, cycleId]);
 
   // Load cycles and buildings on mount with cohort-aware cycle resolution
   useEffect(() => {

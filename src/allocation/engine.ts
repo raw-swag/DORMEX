@@ -1171,6 +1171,12 @@ export class AllocationEngineService {
         [cycleId]
       );
 
+      // Admit initial waiting room batch up to cycle capacity (15 standard + 5 reserved)
+      for (let i = 0; i < 50; i++) {
+        const refill = await this.triggerRollingRefill(client, cycleId);
+        if (!refill.admittedCandidateId) break;
+      }
+
       // Audit log
       const auditId = `aud_${Date.now()}_${Math.random().toString(36).substring(7)}`;
       await client.query(
@@ -1328,7 +1334,10 @@ export class AllocationEngineService {
         }
         const newExpiresAt = new Date(now.getTime() + remainingSeconds * 1000);
         await client.query(
-          `UPDATE booking_sessions SET expires_at = $1 WHERE id = $2`,
+          `UPDATE booking_sessions
+           SET expires_at = $1,
+               idempotency_key = CASE WHEN idempotency_key LIKE 'PAUSED_REMAINING:%' THEN NULL ELSE idempotency_key END
+           WHERE id = $2`,
           [newExpiresAt.toISOString(), sess.id]
         );
       }
@@ -1453,7 +1462,36 @@ export class AllocationEngineService {
     // Auto-advance/expire lingering expired turns in active cycles
     if (cycleStatus === 'ACTIVE' && remainingSeconds === 0 && exp <= now) {
       if (sess.pool_id) {
-        await this.advancePoolTurn(sess.pool_id).catch(() => {});
+        const nextTurn = await this.advancePoolTurn(sess.pool_id).catch(() => null);
+        if (nextTurn) {
+          // Re-fetch candidate metadata and updated counts for the newly promoted turn
+          const candRes = await this.db.query(
+            `SELECT sp.full_name, sp.college_id, sp.department, sp.assigned_priority, wre.priority_number
+             FROM student_profiles sp
+             LEFT JOIN waiting_room_entries wre ON wre.cycle_id = $1 AND wre.student_id = sp.id
+             WHERE sp.id = $2`,
+            [cycleId, nextTurn.studentId]
+          );
+          const cand = candRes.rows[0];
+          return {
+            cycleId,
+            cycleStatus,
+            hasActiveTurn: true,
+            session: nextTurn,
+            candidate: cand
+              ? {
+                  studentId: nextTurn.studentId,
+                  fullName: cand.full_name,
+                  collegeId: cand.college_id,
+                  department: cand.department,
+                  priorityNumber: cand.assigned_priority || cand.priority_number || 1,
+                }
+              : null,
+            totalWaiting,
+            totalAdmitted,
+            totalConfirmed,
+          };
+        }
       }
       return {
         cycleId,

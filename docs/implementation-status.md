@@ -22,6 +22,9 @@ Repository Status: Active Development (Modular Monolith)
 10. **Cycle configuration**: Frozen and immutable once state transitions to `READY`. Rule modifications necessitate a new cycle configuration version.
 
 ## 3. Implementation Phases
+- [x] **Waiting Room, Turn Lifecycle & Frontend Hydration Hardening**:
+  - **Engine & Cycle Transitions (`src/allocation/engine.ts`)**: Admitted initial `ADMITTED` batch on `startCycle()`, cleared stale `PAUSED_REMAINING:` markers on `resumeCycle()`, returned newly promoted turn metadata immediately on expiry in `getActiveTurn()`, and awaited turn advancement on seat confirmation in `src/app.ts`.
+  - **Multi-Pool Telemetry & Page-Refresh Hydration (`src/allocation/telemetryService.ts`, `StudentAllocationView.tsx`)**: Scoped `WAITING` queue positions and active turn checks to each student's `pool_id`, and hydrated `waitingEntry` / `activeSession` from live telemetry across browser refreshes and SSE updates.
 - [x] **Multi-College Platform Management & Dedicated `/executive` Routing**:
   - **Multi-Tenant Architecture**: Created `colleges` relational table (Migration 063) supporting dynamic registration of institutions/campuses. Provided backward-compatible foreign key `buildings.college_ref_id`.
   - **Direct URL Deep-Linking (`/executive`)**: Enabled direct browser navigation to `/executive` in `src/client/App.tsx`, preserving direct access for platform operators and developers.
