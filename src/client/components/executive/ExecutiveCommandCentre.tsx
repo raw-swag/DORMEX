@@ -22,6 +22,17 @@ import {
 } from 'lucide-react';
 import { useAuth, apiFetch } from '../../context/AuthContext.js';
 
+const execFetch = (path: string, options: RequestInit = {}, _session?: any) => {
+  const headers = new Headers(options.headers || {});
+  try {
+    const execToken = localStorage.getItem('dormex_exec_token');
+    if (execToken && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${execToken}`);
+    }
+  } catch {}
+  return apiFetch(path, { ...options, headers });
+};
+
 interface College {
   id: string;
   code: string;
@@ -30,6 +41,7 @@ interface College {
   city: string;
   state: string;
   chief_warden_user_id: string | null;
+  chief_warden_college_id?: string | null;
   chief_warden_name?: string | null;
   chief_warden_email?: string | null;
   building_count: number;
@@ -124,6 +136,10 @@ export const ExecutiveCommandCentre: React.FC = () => {
   const [newCollegeCity, setNewCollegeCity] = useState('');
   const [newCollegeState, setNewCollegeState] = useState('');
   const [newCollegeChiefWarden, setNewCollegeChiefWarden] = useState('');
+  const [newOperatorId, setNewOperatorId] = useState('');
+  const [newOperatorName, setNewOperatorName] = useState('');
+  const [newOperatorEmail, setNewOperatorEmail] = useState('');
+  const [newOperatorPassword, setNewOperatorPassword] = useState('');
 
   // Database Studio Console State
   const [selectedTable, setSelectedTable] = useState<string | null>(null);
@@ -163,7 +179,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const fetchDiagnostics = async () => {
     try {
-      const res = await apiFetch('/api/executive/diagnostics', {}, session);
+      const res = await execFetch('/api/executive/diagnostics', {}, session);
       if (res.ok) {
         const data = await res.json();
         setDiagnostics(data.diagnostics || null);
@@ -175,7 +191,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
   const fetchOverview = async () => {
     setLoading(true);
     try {
-      const res = await apiFetch('/api/executive/overview', {}, session);
+      const res = await execFetch('/api/executive/overview', {}, session);
       if (res.ok) {
         const data = await res.json();
         setMetrics(data.metrics);
@@ -186,7 +202,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const fetchColleges = async () => {
     try {
-      const res = await apiFetch('/api/executive/colleges', {}, session);
+      const res = await execFetch('/api/executive/colleges', {}, session);
       if (res.ok) {
         const data = await res.json();
         setColleges(data.colleges || []);
@@ -196,7 +212,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const fetchStaff = async () => {
     try {
-      const res = await apiFetch('/api/executive/staff', {}, session);
+      const res = await execFetch('/api/executive/staff', {}, session);
       if (res.ok) {
         const data = await res.json();
         setStaffList(data.staff || []);
@@ -206,7 +222,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const fetchDelegations = async () => {
     try {
-      const res = await apiFetch('/api/executive/delegations', {}, session);
+      const res = await execFetch('/api/executive/delegations', {}, session);
       if (res.ok) {
         const data = await res.json();
         setDelegations(data.delegations || []);
@@ -216,12 +232,12 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const fetchDatabaseTables = async () => {
     try {
-      const res = await apiFetch('/api/executive/database/tables', {}, session);
+      const res = await execFetch('/api/executive/database/tables', {}, session);
       if (res.ok) {
         const data = await res.json();
         setTables(data.tables || []);
       }
-      const bkpRes = await apiFetch('/api/executive/database/backups', {}, session);
+      const bkpRes = await execFetch('/api/executive/database/backups', {}, session);
       if (bkpRes.ok) {
         const bkpData = await bkpRes.json();
         setBackups(bkpData.backups || []);
@@ -231,7 +247,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const fetchSettings = async () => {
     try {
-      const res = await apiFetch('/api/executive/settings', {}, session);
+      const res = await execFetch('/api/executive/settings', {}, session);
       if (res.ok) {
         const data = await res.json();
         const loaded = data.settings || {};
@@ -270,7 +286,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
     }
 
     try {
-      const res = await apiFetch('/api/executive/colleges', {
+      const res = await execFetch('/api/executive/colleges', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -280,11 +296,21 @@ export const ExecutiveCommandCentre: React.FC = () => {
           city: newCollegeCity.trim(),
           state: newCollegeState.trim(),
           chiefWardenUserId: newCollegeChiefWarden.trim() || null,
+          operatorId: newOperatorId.trim() || undefined,
+          operatorName: newOperatorName.trim() || undefined,
+          operatorEmail: newOperatorEmail.trim() || undefined,
+          operatorPassword: newOperatorPassword || undefined,
         }),
-      }, session);
+      });
       const data = await res.json();
       if (res.ok) {
-        setActionMessage({ type: 'success', text: `College ${data.college.name} (${data.college.code}) registered successfully.` });
+        const opNote = data.college.chief_warden_college_id
+          ? ` Operator ID provisioned: ${data.college.chief_warden_college_id}`
+          : '';
+        setActionMessage({
+          type: 'success',
+          text: `College ${data.college.name} (${data.college.code}) registered successfully.${opNote}`,
+        });
         setShowAddCollege(false);
         setNewCollegeCode('');
         setNewCollegeName('');
@@ -292,7 +318,12 @@ export const ExecutiveCommandCentre: React.FC = () => {
         setNewCollegeCity('');
         setNewCollegeState('');
         setNewCollegeChiefWarden('');
+        setNewOperatorId('');
+        setNewOperatorName('');
+        setNewOperatorEmail('');
+        setNewOperatorPassword('');
         fetchColleges();
+        fetchStaff();
       } else {
         setActionMessage({ type: 'error', text: data.error || 'Failed to register college.' });
       }
@@ -304,7 +335,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
   const handleToggleCollegeActive = async (college: College) => {
     setActionMessage(null);
     try {
-      const res = await apiFetch(`/api/executive/colleges/${college.id}`, {
+      const res = await execFetch(`/api/executive/colleges/${college.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isActive: !college.is_active }),
@@ -326,7 +357,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
     if (!editingCollege) return;
     setActionMessage(null);
     try {
-      const res = await apiFetch(`/api/executive/colleges/${editingCollege.id}`, {
+      const res = await execFetch(`/api/executive/colleges/${editingCollege.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -355,7 +386,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
   const handleInspectTable = async (tableName: string) => {
     setSelectedTable(tableName);
     try {
-      const res = await apiFetch(`/api/executive/database/tables/${tableName}/rows?pageSize=20`, {}, session);
+      const res = await execFetch(`/api/executive/database/tables/${tableName}/rows?pageSize=20`, {}, session);
       if (res.ok) {
         const data = await res.json();
         setTableRows(data.rows || []);
@@ -367,7 +398,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
     if (!rawSql.trim()) return;
     setActionMessage(null);
     try {
-      const res = await apiFetch('/api/executive/database/query', {
+      const res = await execFetch('/api/executive/database/query', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sql: rawSql, breakGlassConfirmed: breakGlass }),
@@ -387,7 +418,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
   const handleCreateBackup = async () => {
     setActionMessage(null);
     try {
-      const res = await apiFetch('/api/executive/database/backups', {
+      const res = await execFetch('/api/executive/database/backups', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label: `Chief Warden Snapshot ${new Date().toLocaleTimeString()}` }),
@@ -409,7 +440,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
     const expiry = new Date(Date.now() + parseInt(delegationHours, 10) * 3600 * 1000).toISOString();
 
     try {
-      const res = await apiFetch('/api/executive/delegations', {
+      const res = await execFetch('/api/executive/delegations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -435,7 +466,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const handleRevokeDelegation = async (delegationId: string) => {
     try {
-      const res = await apiFetch(`/api/executive/delegations/${delegationId}/revoke`, {
+      const res = await execFetch(`/api/executive/delegations/${delegationId}/revoke`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ revocationReason: 'Administrative early revocation by Chief Warden' }),
@@ -451,7 +482,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
 
   const handleForceSessionBump = async (userId: string) => {
     try {
-      const res = await apiFetch(`/api/executive/staff/${userId}/revoke-sessions`, {
+      const res = await execFetch(`/api/executive/staff/${userId}/revoke-sessions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'Executive security session bump' }),
@@ -473,7 +504,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
       return;
     }
     try {
-      const res = await apiFetch('/api/executive/staff', {
+      const res = await execFetch('/api/executive/staff', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -512,7 +543,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
         gracePeriodSeconds: gracePeriodInput,
         waitingRoomCap: waitingRoomCapInput,
       };
-      const res = await apiFetch('/api/executive/settings/allocation_defaults', {
+      const res = await execFetch('/api/executive/settings/allocation_defaults', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -543,7 +574,7 @@ export const ExecutiveCommandCentre: React.FC = () => {
       return;
     }
     try {
-      const res = await apiFetch('/api/executive/emergency/pause-cycles', {
+      const res = await execFetch('/api/executive/emergency/pause-cycles', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: emergencyReason }),
@@ -915,19 +946,66 @@ export const ExecutiveCommandCentre: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">Chief Warden / Super Admin (Optional)</label>
+                  <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">Existing Chief Warden (Optional)</label>
                   <select
                     value={newCollegeChiefWarden}
                     onChange={(e) => setNewCollegeChiefWarden(e.target.value)}
                     className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg bg-white dark:bg-stone-900"
                   >
-                    <option value="">Unassigned</option>
+                    <option value="">Provision new Operator below or leave unassigned</option>
                     {staffList.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.full_name} ({s.college_id} · {s.role})
                       </option>
                     ))}
                   </select>
+                </div>
+                <div className="md:col-span-3 pt-2 border-t border-stone-200 dark:border-stone-700">
+                  <h4 className="font-bold text-xs text-[#203653] dark:text-white mb-2">
+                    Provision Institution Operator Account (Optional — logs into standard portal `/`, NOT `/executive`)
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">Operator ID</label>
+                      <input
+                        type="text"
+                        placeholder={newCollegeCode ? `OP-${newCollegeCode.toUpperCase()}-01` : 'e.g. OP-MIT-01'}
+                        value={newOperatorId}
+                        onChange={(e) => setNewOperatorId(e.target.value)}
+                        className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg font-mono uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">Operator Name</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Dr. Rajesh Rao"
+                        value={newOperatorName}
+                        onChange={(e) => setNewOperatorName(e.target.value)}
+                        className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">Operator Email</label>
+                      <input
+                        type="email"
+                        placeholder="warden@college.edu"
+                        value={newOperatorEmail}
+                        onChange={(e) => setNewOperatorEmail(e.target.value)}
+                        className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-stone-600 dark:text-stone-300 font-semibold mb-1">Initial Password</label>
+                      <input
+                        type="password"
+                        placeholder="Min 8 characters"
+                        value={newOperatorPassword}
+                        onChange={(e) => setNewOperatorPassword(e.target.value)}
+                        className="w-full p-2 border border-stone-300 dark:border-stone-700 rounded-lg"
+                      />
+                    </div>
+                  </div>
                 </div>
                 <div className="md:col-span-3 flex justify-end gap-2 pt-2">
                   <button
@@ -1073,6 +1151,10 @@ export const ExecutiveCommandCentre: React.FC = () => {
                   <div className="flex justify-between text-stone-600 dark:text-stone-300">
                     <span>Domain:</span>
                     <span className="font-mono text-[11px]">{c.domain || 'Not assigned'}</span>
+                  </div>
+                  <div className="flex justify-between text-stone-600 dark:text-stone-300">
+                    <span>Operator ID:</span>
+                    <span className="font-mono font-bold text-[#203653] dark:text-[#63D6C6]">{c.chief_warden_college_id || 'Unassigned'}</span>
                   </div>
                   <div className="flex justify-between text-stone-600 dark:text-stone-300">
                     <span>Chief Warden:</span>

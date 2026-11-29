@@ -7,6 +7,7 @@ import fastifyStatic from '@fastify/static';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import argon2 from 'argon2';
 import { DatabaseService, getDatabaseService } from './db/index.js';
 import { runMigrations } from './db/schema.js';
 import { seedDatabase } from './db/seed.js';
@@ -2984,28 +2985,171 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   });
 
   // ==============================================================================
-  // EXECUTIVE COMMAND CENTRE API ROUTES (Chief Warden & Super Admin)
+  // EXECUTIVE COMMAND CENTRE API ROUTES (Single Dedicated Platform Executive Account)
   // ==============================================================================
 
-  // Helper guard: Enforce authenticated Chief Warden singleton or Super Admin / Executive
-  const requireChiefWarden = async (req: any, reply: any): Promise<AuthActor | null> => {
-    const actor = await extractActor(req);
-    // Role must be CHIEF_WARDEN or SUPER_ADMIN
-    if (actor.role !== 'CHIEF_WARDEN' && actor.role !== 'SUPER_ADMIN') {
-      reply.code(403).send({ error: 'FORBIDDEN: Executive Command Centre is strictly reserved for Chief Warden and Platform Administrators' });
-      return null;
+  const getPlatformExecutiveConfig = () => {
+    const username =
+      process.env.EXECUTIVE_USERNAME?.trim() || (serverConfig.isProduction ? '' : 'executive');
+    const passwordHash = process.env.EXECUTIVE_PASSWORD_HASH?.trim() || '';
+    const password =
+      process.env.EXECUTIVE_PASSWORD || (serverConfig.isProduction ? '' : 'DormexExec#2026');
+    return { username, passwordHash, password };
+  };
+
+  const verifyPlatformExecutiveToken = async (req: any): Promise<any | null> => {
+    const authHeader = req.headers['authorization'] || req.headers['Authorization'];
+    let rawToken: string | null = null;
+    if (authHeader && typeof authHeader === 'string') {
+      const parts = authHeader.trim().split(' ');
+      if (parts.length !== 2 || parts[0].toLowerCase() !== 'bearer') {
+        throw new Error('UNAUTHORIZED: Malformed Authorization header');
+      }
+      rawToken = parts[1];
+    } else if (req.cookies?.exec_token) {
+      rawToken = req.cookies.exec_token;
+    } else if (req.cookies?.token) {
+      rawToken = req.cookies.token;
     }
-    // For CHIEF_WARDEN, verify singleton identity matches database
-    if (actor.role === 'CHIEF_WARDEN') {
-      const govRes = await database.query(
-        `SELECT chief_warden_user_id FROM institutional_governance WHERE singleton_id = 1`
+
+    if (!rawToken) return null;
+    const decoded = (await app.jwt.verify(rawToken)) as any;
+    return decoded;
+  };
+
+  // Dedicated Platform Executive Login: POST /api/executive/auth/login
+  app.post('/api/executive/auth/login', async (req: any, reply) => {
+    try {
+      const cfg = getPlatformExecutiveConfig();
+      if (!cfg.username || (!cfg.passwordHash && !cfg.password)) {
+        return reply.code(503).send({
+          error: 'EXECUTIVE_AUTH_NOT_CONFIGURED: Platform Executive credentials are not configured on this server.',
+        });
+      }
+
+      const { username, password } = (req.body || {}) as any;
+      if (!username || !password || typeof username !== 'string' || typeof password !== 'string') {
+        return reply.code(400).send({ error: 'MANDATORY_FIELDS: Executive username and password are required.' });
+      }
+
+      const userMatch =
+        username.trim().length === cfg.username.length &&
+        crypto.timingSafeEqual(Buffer.from(username.trim()), Buffer.from(cfg.username));
+
+      let passMatch = false;
+      if (cfg.passwordHash && cfg.passwordHash.startsWith('$argon2')) {
+        passMatch = await argon2.verify(cfg.passwordHash, password);
+      } else if (cfg.password) {
+        const suppliedDigest = crypto.createHash('sha256').update(password).digest();
+        const expectedDigest = crypto.createHash('sha256').update(cfg.password).digest();
+        passMatch = crypto.timingSafeEqual(suppliedDigest, expectedDigest);
+      }
+
+      if (!userMatch || !passMatch) {
+        return reply.code(401).send({
+          error: 'INVALID_CREDENTIALS: Invalid Platform Executive credentials. Institutional operators must sign in via the standard portal.',
+        });
+      }
+
+      const token = app.jwt.sign(
+        {
+          sub: 'PLATFORM_EXECUTIVE',
+          username: cfg.username,
+          role: 'PLATFORM_EXECUTIVE',
+          is_platform_executive: true,
+        },
+        { expiresIn: '4h' }
       );
-      if (govRes.rows.length > 0 && govRes.rows[0].chief_warden_user_id !== actor.id) {
-        reply.code(403).send({ error: 'FORBIDDEN: Actor is not the authoritative Chief Warden singleton' });
+
+      reply.setCookie('exec_token', token, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        path: '/',
+        maxAge: 4 * 60 * 60,
+      });
+
+      return reply.send({
+        success: true,
+        token,
+        executive: {
+          username: cfg.username,
+          role: 'PLATFORM_EXECUTIVE',
+        },
+      });
+    } catch (err: any) {
+      return reply.code(500).send({ error: err.message || 'Executive login failed' });
+    }
+  });
+
+  // Dedicated Platform Executive Session Check: GET /api/executive/auth/me
+  app.get('/api/executive/auth/me', async (req: any, reply) => {
+    try {
+      const decoded = await verifyPlatformExecutiveToken(req);
+      if (!decoded || decoded.is_platform_executive !== true || decoded.role !== 'PLATFORM_EXECUTIVE') {
+        return reply.code(401).send({ error: 'UNAUTHORIZED: Not authenticated as Platform Executive' });
+      }
+      return reply.send({
+        success: true,
+        executive: {
+          username: decoded.username || 'executive',
+          role: 'PLATFORM_EXECUTIVE',
+        },
+      });
+    } catch {
+      return reply.code(401).send({ error: 'UNAUTHORIZED: Invalid or expired Executive session' });
+    }
+  });
+
+  // Dedicated Platform Executive Logout: POST /api/executive/auth/logout
+  app.post('/api/executive/auth/logout', async (_req: any, reply) => {
+    reply.clearCookie('exec_token', {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      path: '/',
+    });
+    return reply.send({ success: true });
+  });
+
+  // Helper guard: Strictly enforce single Platform Executive session (rejects all institutional users)
+  const requireChiefWarden = async (
+    req: any,
+    reply: any
+  ): Promise<{ id: string; role: 'PLATFORM_EXECUTIVE'; scopeType: string; scopeId: null } | null> => {
+    try {
+      const decoded = await verifyPlatformExecutiveToken(req);
+      if (!decoded) {
+        reply.code(401).send({ error: 'UNAUTHORIZED: Platform Executive authentication required' });
         return null;
       }
+      if (decoded.is_platform_executive !== true || decoded.role !== 'PLATFORM_EXECUTIVE') {
+        reply.code(403).send({
+          error: 'FORBIDDEN: Executive Console is strictly restricted to the single Platform Executive account; institutional operators must use the standard portal.',
+        });
+        return null;
+      }
+      return {
+        id: 'PLATFORM_EXECUTIVE',
+        role: 'PLATFORM_EXECUTIVE',
+        scopeType: 'SYSTEM',
+        scopeId: null,
+      };
+    } catch (err: any) {
+      reply.code(401).send({ error: err.message || 'UNAUTHORIZED: Invalid Platform Executive token' });
+      return null;
     }
-    return actor;
+  };
+
+  const resolveExecutiveDbActorId = async (): Promise<string> => {
+    const govRes = await database.query(
+      `SELECT chief_warden_user_id FROM institutional_governance WHERE singleton_id = 1`
+    );
+    if (govRes.rows[0]?.chief_warden_user_id) {
+      return govRes.rows[0].chief_warden_user_id;
+    }
+    const fallbackRes = await database.query(`SELECT id FROM users ORDER BY created_at ASC LIMIT 1`);
+    return fallbackRes.rows[0]?.id || 'PLATFORM_EXECUTIVE';
   };
 
   // 0. Multi-College Platform Management: GET /api/executive/colleges
@@ -3025,10 +3169,38 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     try {
       const actor = await requireChiefWarden(req, reply);
       if (!actor) return;
-      const { code, name, domain, city, state, chiefWardenUserId } = (req.body || {}) as any;
+      const {
+        code,
+        name,
+        domain,
+        city,
+        state,
+        chiefWardenUserId,
+        operatorId,
+        operatorName,
+        operatorEmail,
+        operatorPassword,
+      } = (req.body || {}) as any;
       if (!code || !name || !city || !state) {
         return reply.code(400).send({ error: 'MANDATORY_FIELDS: code, name, city, state are required' });
       }
+
+      let operatorPayload: any = null;
+      if (operatorName || operatorEmail || operatorPassword) {
+        if (!operatorName || !operatorEmail || !operatorPassword) {
+          return reply.code(400).send({
+            error: 'MANDATORY_FIELDS: operatorName, operatorEmail, and operatorPassword are all required when provisioning an institution operator',
+          });
+        }
+        const hashedOpPass = await argon2.hash(String(operatorPassword));
+        operatorPayload = {
+          operatorId: operatorId ? String(operatorId) : undefined,
+          fullName: String(operatorName),
+          email: String(operatorEmail),
+          passwordHash: hashedOpPass,
+        };
+      }
+
       const college = await executiveService.createCollege({
         code,
         name,
@@ -3036,6 +3208,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         city,
         state,
         chiefWardenUserId,
+        operator: operatorPayload,
         actorId: actor.id,
       });
       return reply.code(201).send({ success: true, college });
@@ -3215,8 +3388,9 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       if (!granteeUserId || !permissionAction || !expiresAt) {
         return reply.code(400).send({ error: 'MANDATORY_FIELDS: granteeUserId, permissionAction, expiresAt are required' });
       }
+      const dbActorId = await resolveExecutiveDbActorId();
       const delegation = await delegationService.grantDelegation({
-        delegatorUserId: actor.id,
+        delegatorUserId: dbActorId,
         granteeUserId,
         permissionAction,
         resourceType,
@@ -3237,10 +3411,11 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       if (!actor) return;
       const delegationId = req.params.id;
       const { revocationReason } = (req.body || {}) as any;
+      const dbActorId = await resolveExecutiveDbActorId();
       const delegation = await delegationService.revokeDelegation({
         delegationId,
-        revokedBy: actor.id,
-        revocationReason: revocationReason || 'Revoked by Chief Warden',
+        revokedBy: dbActorId,
+        revocationReason: revocationReason || 'Revoked by Platform Executive',
       });
       return reply.send({ success: true, delegation });
     } catch (err: any) {
@@ -3309,7 +3484,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       const actor = await requireChiefWarden(req, reply);
       if (!actor) return;
       const { label } = (req.body || {}) as any;
-      const backup = await databaseStudioService.createBackupSnapshot(label || 'Manual Chief Warden Backup', actor.id);
+      const dbActorId = await resolveExecutiveDbActorId();
+      const backup = await databaseStudioService.createBackupSnapshot(label || 'Manual Platform Executive Backup', dbActorId);
       return reply.send({ success: true, backup });
     } catch (err: any) {
       return reply.code(400).send({ error: err.message });
@@ -3351,7 +3527,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       if (!reason) {
         return reply.code(400).send({ error: 'MANDATORY_FIELDS: reason is required for emergency operations' });
       }
-      const affectedCount = await executiveService.pauseAllActiveCycles(actor.id, reason);
+      const dbActorId = await resolveExecutiveDbActorId();
+      const affectedCount = await executiveService.pauseAllActiveCycles(dbActorId, reason);
       return reply.send({ success: true, affectedCount, message: `Halted ${affectedCount} active cycles` });
     } catch (err: any) {
       return reply.code(400).send({ error: err.message });

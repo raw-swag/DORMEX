@@ -8,6 +8,7 @@ describe('Executive Platform & College Multi-Tenant Management', () => {
   let db: DatabaseService;
   let app: FastifyInstance;
   let executiveService: ExecutiveService;
+  let execToken: string;
   let adminCookie: string;
   let studentCookie: string;
 
@@ -17,7 +18,19 @@ describe('Executive Platform & College Multi-Tenant Management', () => {
     app = await buildApp();
     await app.ready();
 
-    // Authenticate Chief Warden / SUPER_ADMIN (ADM001)
+    // Authenticate single Platform Executive account
+    const execLoginRes = await app.inject({
+      method: 'POST',
+      url: '/api/executive/auth/login',
+      payload: {
+        username: process.env.EXECUTIVE_USERNAME || 'executive',
+        password: process.env.EXECUTIVE_PASSWORD || 'DormexExec#2026',
+      },
+    });
+    expect(execLoginRes.statusCode).toBe(200);
+    execToken = JSON.parse(execLoginRes.body).token;
+
+    // Authenticate institutional Chief Warden / SUPER_ADMIN (ADM001)
     const adminLoginRes = await app.inject({
       method: 'POST',
       url: '/api/auth/login',
@@ -134,13 +147,27 @@ describe('Executive Platform & College Multi-Tenant Management', () => {
     expect(body.error).toContain('FORBIDDEN');
   });
 
-  it('allows Chief Warden to list and create colleges via API', async () => {
+  it('rejects institutional operators (ADM001) from /api/executive/colleges with 403', async () => {
     if (!adminCookie) return;
-    const listRes = await app.inject({
+    const res = await app.inject({
       method: 'GET',
       url: '/api/executive/colleges',
       headers: {
         cookie: adminCookie,
+      },
+    });
+
+    expect(res.statusCode).toBe(403);
+    const body = JSON.parse(res.body);
+    expect(body.error).toContain('FORBIDDEN');
+  });
+
+  it('allows Platform Executive to list and create colleges with provisioned Operator ID via API', async () => {
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/api/executive/colleges',
+      headers: {
+        authorization: `Bearer ${execToken}`,
       },
     });
 
@@ -149,12 +176,14 @@ describe('Executive Platform & College Multi-Tenant Management', () => {
     expect(listData.success).toBe(true);
     expect(Array.isArray(listData.colleges)).toBe(true);
 
-    const apiTestCode = `BMS_${Date.now().toString().slice(-4)}`;
+    const suffix = Date.now().toString().slice(-4);
+    const apiTestCode = `BMS_${suffix}`;
+    const opId = `OP-BMS-${suffix}`;
     const createRes = await app.inject({
       method: 'POST',
       url: '/api/executive/colleges',
       headers: {
-        cookie: adminCookie,
+        authorization: `Bearer ${execToken}`,
       },
       payload: {
         code: apiTestCode,
@@ -162,6 +191,10 @@ describe('Executive Platform & College Multi-Tenant Management', () => {
         domain: 'bmsce.ac.in',
         city: 'Bengaluru',
         state: 'Karnataka',
+        operatorId: opId,
+        operatorName: 'BMS Chief Warden',
+        operatorEmail: `warden.${suffix}@bmsce.ac.in`,
+        operatorPassword: 'OperatorPass#2026',
       },
     });
 
@@ -169,5 +202,6 @@ describe('Executive Platform & College Multi-Tenant Management', () => {
     const createData = JSON.parse(createRes.body);
     expect(createData.success).toBe(true);
     expect(createData.college.code).toBe(apiTestCode);
+    expect(createData.college.chief_warden_college_id).toBe(opId);
   });
 });

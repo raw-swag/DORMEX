@@ -11,6 +11,7 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
   let db: DatabaseService;
   let fastifyApp: any;
   let app: any;
+  let execToken: string;
 
   beforeEach(async () => {
     resetDatabaseInstance();
@@ -25,6 +26,14 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
     fastifyApp = await buildApp(db);
     await fastifyApp.ready();
     app = fastifyApp.server;
+
+    const execRes = await request(app)
+      .post('/api/executive/auth/login')
+      .send({
+        username: process.env.EXECUTIVE_USERNAME || 'executive',
+        password: process.env.EXECUTIVE_PASSWORD || 'DormexExec#2026',
+      });
+    execToken = execRes.body.token;
   });
 
   afterEach(async () => {
@@ -52,10 +61,15 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
       expect([401, 403]).toContain(res.status);
     });
 
-    it('allows Chief Warden ADM001 to retrieve executive overview metrics', async () => {
-      const res = await request(app)
+    it('forbids institutional ADM001 and allows Platform Executive to retrieve overview metrics', async () => {
+      const deniedRes = await request(app)
         .get('/api/executive/overview')
         .set('x-user-id', 'usr_admin');
+      expect([401, 403]).toContain(deniedRes.status);
+
+      const res = await request(app)
+        .get('/api/executive/overview')
+        .set('Authorization', `Bearer ${execToken}`);
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
@@ -69,7 +83,7 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
     it('lists institutional staff and enforces session version bumping', async () => {
       const listRes = await request(app)
         .get('/api/executive/staff')
-        .set('x-user-id', 'usr_admin');
+        .set('Authorization', `Bearer ${execToken}`);
 
       expect(listRes.status).toBe(200);
       expect(listRes.body.staff.length).toBeGreaterThan(0);
@@ -77,7 +91,7 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
       // Force session bump on a staff member (e.g. usr_office)
       const bumpRes = await request(app)
         .post('/api/executive/staff/usr_office/revoke-sessions')
-        .set('x-user-id', 'usr_admin')
+        .set('Authorization', `Bearer ${execToken}`)
         .send({ reason: 'Security check' });
 
       expect(bumpRes.status).toBe(200);
@@ -96,7 +110,7 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
       // Grant delegation to usr_office for inventory.manage
       const grantRes = await request(app)
         .post('/api/executive/delegations')
-        .set('x-user-id', 'usr_admin')
+        .set('Authorization', `Bearer ${execToken}`)
         .send({
           granteeUserId: 'usr_office',
           permissionAction: 'inventory.manage',
@@ -122,7 +136,7 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
       // Revoke delegation
       const revokeRes = await request(app)
         .post(`/api/executive/delegations/${delegationId}/revoke`)
-        .set('x-user-id', 'usr_admin')
+        .set('Authorization', `Bearer ${execToken}`)
         .send({ revocationReason: 'Audit concluded' });
 
       expect(revokeRes.status).toBe(200);
@@ -134,7 +148,7 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
 
       const grantRes = await request(app)
         .post('/api/executive/delegations')
-        .set('x-user-id', 'usr_admin')
+        .set('Authorization', `Bearer ${execToken}`)
         .send({
           granteeUserId: 'usr_office',
           permissionAction: 'governance.manage',
@@ -150,7 +164,7 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
     it('introspects database tables and paginates table rows safely', async () => {
       const tablesRes = await request(app)
         .get('/api/executive/database/tables')
-        .set('x-user-id', 'usr_admin');
+        .set('Authorization', `Bearer ${execToken}`);
 
       expect(tablesRes.status).toBe(200);
       expect(tablesRes.body.tables.length).toBeGreaterThan(0);
@@ -158,7 +172,7 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
 
       const rowsRes = await request(app)
         .get('/api/executive/database/tables/users/rows?pageSize=5')
-        .set('x-user-id', 'usr_admin');
+        .set('Authorization', `Bearer ${execToken}`);
 
       expect(rowsRes.status).toBe(200);
       expect(rowsRes.body.rows.length).toBeLessThanOrEqual(5);
@@ -169,7 +183,7 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
     it('creates an atomic database backup snapshot with SHA-256 manifest', async () => {
       const backupRes = await request(app)
         .post('/api/executive/database/backups')
-        .set('x-user-id', 'usr_admin')
+        .set('Authorization', `Bearer ${execToken}`)
         .send({ label: 'Test Institutional Backup' });
 
       expect(backupRes.status).toBe(200);
@@ -181,7 +195,7 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
     it('blocks destructive SQL commands against audit logs in query console', async () => {
       const queryRes = await request(app)
         .post('/api/executive/database/query')
-        .set('x-user-id', 'usr_admin')
+        .set('Authorization', `Bearer ${execToken}`)
         .send({
           sql: 'TRUNCATE audit_logs',
           breakGlassConfirmed: true,
@@ -203,7 +217,7 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
 
       const pauseRes = await request(app)
         .post('/api/executive/emergency/pause-cycles')
-        .set('x-user-id', 'usr_admin')
+        .set('Authorization', `Bearer ${execToken}`)
         .send({ reason: 'Adversarial anomaly detected' });
 
       expect(pauseRes.status).toBe(200);

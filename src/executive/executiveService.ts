@@ -73,6 +73,7 @@ export interface CollegeRecord {
   city: string;
   state: string;
   chief_warden_user_id: string | null;
+  chief_warden_college_id?: string | null;
   chief_warden_name?: string | null;
   chief_warden_email?: string | null;
   building_count: number;
@@ -82,6 +83,13 @@ export interface CollegeRecord {
   updated_at: string;
 }
 
+export interface CreateCollegeOperatorParams {
+  operatorId?: string;
+  fullName: string;
+  email: string;
+  passwordHash: string;
+}
+
 export interface CreateCollegeParams {
   code: string;
   name: string;
@@ -89,6 +97,7 @@ export interface CreateCollegeParams {
   city: string;
   state: string;
   chiefWardenUserId?: string | null;
+  operator?: CreateCollegeOperatorParams | null;
   actorId: string;
 }
 
@@ -456,6 +465,7 @@ export class ExecutiveService {
         c.city,
         c.state,
         c.chief_warden_user_id,
+        u.college_id as chief_warden_college_id,
         u.full_name as chief_warden_name,
         u.email as chief_warden_email,
         c.is_active,
@@ -492,6 +502,7 @@ export class ExecutiveService {
         city: r.city,
         state: r.state,
         chief_warden_user_id: r.chief_warden_user_id,
+        chief_warden_college_id: r.chief_warden_college_id,
         chief_warden_name: r.chief_warden_name,
         chief_warden_email: r.chief_warden_email,
         building_count: buildingCount,
@@ -506,10 +517,10 @@ export class ExecutiveService {
   }
 
   /**
-   * Create a new college / institution.
+   * Create a new college / institution, optionally provisioning its Chief Warden Operator account.
    */
   async createCollege(params: CreateCollegeParams): Promise<CollegeRecord> {
-    const { code, name, domain, city, state, chiefWardenUserId, actorId } = params;
+    const { code, name, domain, city, state, chiefWardenUserId, operator, actorId } = params;
     const cleanCode = code.trim().toUpperCase();
     if (!cleanCode || !name.trim() || !city.trim() || !state.trim()) {
       throw new Error('INVALID_DATA: College code, name, city, and state are required.');
@@ -521,6 +532,24 @@ export class ExecutiveService {
       throw new Error(`CONFLICT: A college with code '${cleanCode}' already exists.`);
     }
 
+    let resolvedWardenId: string | null = chiefWardenUserId || null;
+    let provisionedOperator: StaffMemberRecord | null = null;
+
+    if (operator) {
+      const opCollegeId = (operator.operatorId?.trim() || `OP-${cleanCode}-01`).toUpperCase();
+      provisionedOperator = await this.createStaff({
+        collegeId: opCollegeId,
+        email: operator.email.trim(),
+        fullName: operator.fullName.trim(),
+        passwordHash: operator.passwordHash,
+        role: 'CHIEF_WARDEN',
+        scopeType: 'SYSTEM',
+        scopeId: null,
+        actorId,
+      });
+      resolvedWardenId = provisionedOperator.id;
+    }
+
     const collegeId = `col_${cleanCode.toLowerCase()}_${crypto.randomBytes(3).toString('hex')}`;
 
     const res = await this.db.query(
@@ -528,7 +557,7 @@ export class ExecutiveService {
         id, code, name, domain, city, state, chief_warden_user_id, is_active
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)
       RETURNING *`,
-      [collegeId, cleanCode, name.trim(), domain?.trim() || null, city.trim(), state.trim(), chiefWardenUserId || null]
+      [collegeId, cleanCode, name.trim(), domain?.trim() || null, city.trim(), state.trim(), resolvedWardenId]
     );
 
     // Audit log
@@ -548,6 +577,9 @@ export class ExecutiveService {
 
     return {
       ...res.rows[0],
+      chief_warden_college_id: provisionedOperator?.college_id ?? null,
+      chief_warden_name: provisionedOperator?.full_name ?? null,
+      chief_warden_email: provisionedOperator?.email ?? null,
       building_count: 0,
       student_count: 0
     };

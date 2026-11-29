@@ -21,6 +21,105 @@ const ComplaintsView = lazy(() => import('./components/ComplaintsView.js').then(
 const StudentAdmissionManagementView = lazy(() => import('./components/StudentAdmissionManagementView.js').then((m) => ({ default: m.StudentAdmissionManagementView })));
 const MessMenuView = lazy(() => import('./components/MessMenuView.js').then((m) => ({ default: m.MessMenuView })));
 const ExecutiveCommandCentre = lazy(() => import('./components/executive/ExecutiveCommandCentre.js').then((m) => ({ default: m.ExecutiveCommandCentre })));
+const ExecutiveLoginView = lazy(() => import('./components/executive/ExecutiveLoginView.js').then((m) => ({ default: m.ExecutiveLoginView })));
+
+const ExecutivePortalShell: React.FC = () => {
+  const [checking, setChecking] = useState(true);
+  const [executive, setExecutive] = useState<{ username: string; role: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const checkSession = async () => {
+      try {
+        const storedToken = localStorage.getItem('dormex_exec_token');
+        const res = await apiFetch('/api/executive/auth/me', {
+          headers: storedToken ? { Authorization: `Bearer ${storedToken}` } : {},
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (active && data.success && data.executive) {
+            setExecutive(data.executive);
+            return;
+          }
+        }
+        try {
+          localStorage.removeItem('dormex_exec_token');
+        } catch {}
+      } catch {
+      } finally {
+        if (active) setChecking(false);
+      }
+    };
+    checkSession();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleLogout = async () => {
+    try {
+      await apiFetch('/api/executive/auth/logout', { method: 'POST' });
+    } catch {}
+    try {
+      localStorage.removeItem('dormex_exec_token');
+    } catch {}
+    setExecutive(null);
+  };
+
+  if (checking) {
+    return (
+      <div className="min-h-screen bg-[#07111E] flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-8 h-8 border-3 border-[#2C8279] border-t-transparent rounded-full animate-spin" />
+          <span className="text-xs font-semibold text-slate-300">Verifying Platform Executive session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#07111E] flex items-center justify-center text-xs text-slate-300">
+          Loading Executive Console...
+        </div>
+      }
+    >
+      {executive ? (
+        <div className="min-h-screen bg-[#F7F6F1] dark:bg-[#080F1C]">
+          <div className="bg-[#0D1B2E] text-white border-b border-slate-800 px-6 py-3 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <span className="px-2 py-0.5 text-[10px] font-mono font-bold uppercase bg-[#2C8279] rounded">
+                PLATFORM EXECUTIVE
+              </span>
+              <span className="text-xs font-semibold text-slate-200">{executive.username}</span>
+            </div>
+            <div className="flex items-center gap-3">
+              <a
+                href="/"
+                className="text-xs text-slate-300 hover:text-white px-2.5 py-1 rounded border border-slate-700"
+              >
+                Institutional Portal &rarr;
+              </a>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="text-xs font-semibold px-3 py-1 rounded bg-rose-600/90 hover:bg-rose-600 text-white cursor-pointer"
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+          <div className="max-w-7xl mx-auto p-4 sm:p-6">
+            <ExecutiveCommandCentre />
+          </div>
+        </div>
+      ) : (
+        <ExecutiveLoginView onLoginSuccess={(exec) => setExecutive(exec)} />
+      )}
+    </Suspense>
+  );
+};
 
 export const AppContent: React.FC = () => {
   const { session, isAuthenticated, isLoading, showStepUpModal, onStepUpSuccess, dismissStepUp } = useAuth();
@@ -31,9 +130,7 @@ export const AppContent: React.FC = () => {
     (window.location.pathname === '/executive' || window.location.pathname.startsWith('/executive/'));
 
   const [currentTab, setCurrentTab] = useState<string>(() => {
-    if (isDirectExecutiveUrl) return 'executive_command';
     if (session?.role === 'STUDENT') return 'student_allocation';
-    if (session?.role === 'CHIEF_WARDEN' || session?.role === 'SUPER_ADMIN') return 'executive_command';
     return 'admin_overview';
   });
 
@@ -56,16 +153,21 @@ export const AppContent: React.FC = () => {
 
   // Synchronize tab default when authenticated role changes, without conditional Hook execution
   useEffect(() => {
-    if (isDirectExecutiveUrl) {
-      setCurrentTab('executive_command');
-      return;
-    }
     if (session?.role) {
       if (session.role === 'STUDENT') setCurrentTab('student_allocation');
-      else if (session.role === 'CHIEF_WARDEN' || session.role === 'SUPER_ADMIN') setCurrentTab('executive_command');
       else setCurrentTab('admin_overview');
     }
-  }, [session?.role, session?.userId, isDirectExecutiveUrl]);
+  }, [session?.role, session?.userId]);
+
+  // /executive is an isolated Platform Executive portal (separate login + single account)
+  if (isDirectExecutiveUrl) {
+    return (
+      <>
+        <NetworkStatusBanner />
+        <ExecutivePortalShell />
+      </>
+    );
+  }
 
   // Show a neutral clean spinner during session restoration so protected views don't prematurely render
   if (isLoading) {
