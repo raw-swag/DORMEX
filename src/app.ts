@@ -566,15 +566,19 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
 
       // Strict Role-Based MFA trigger:
       // 1. All administrative roles mandate a second-factor (Email OTP by policy).
+      //    (Can be temporarily disabled via DORMEX_DISABLE_ADMIN_MFA='true' for staging/dev login convenience).
       // 2. In testing/debug, explicit headers ('x-test-email-otp') can request it for test suites.
       // 3. STUDENT accounts must NEVER trigger login OTP or TOTP challenges.
+      const isMfaDisabled = process.env.DORMEX_DISABLE_ADMIN_MFA === 'true';
       const shouldTriggerMfa =
-        !isStudentRole && (
-          isAdminRole ||
-          isEnrolled ||
-          req.headers['x-require-mfa'] === 'true' ||
-          req.body?.requireMfa === true
-        ) || (req.headers['x-test-email-otp'] === 'true');
+        !isMfaDisabled && (
+          !isStudentRole && (
+            isAdminRole ||
+            isEnrolled ||
+            req.headers['x-require-mfa'] === 'true' ||
+            req.body?.requireMfa === true
+          ) || (req.headers['x-test-email-otp'] === 'true')
+        );
 
       if (shouldTriggerMfa) {
         // Controlled transition to Email-OTP:

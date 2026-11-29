@@ -1267,7 +1267,14 @@ export const StudentAllocationView: React.FC<StudentAllocationViewProps> = ({ in
       )}
 
       {/* Tab 2: Live Floor Map & Roommate Coordination */}
-      {activeSubTab === 'allocation_map' && (
+      {activeSubTab === 'allocation_map' && (() => {
+        const activeCycle = availableCycles.find((c: any) => c.id === cycleId);
+        const cycleStatus = activeCycle?.status || 'READY';
+        const isCycleActive = cycleStatus === 'ACTIVE' || cycleStatus === 'PAUSED';
+        const hasEnteredAllocation = Boolean(waitingEntry || activeSession || myAllocation);
+        const canViewMap = isCycleActive && hasEnteredAllocation;
+
+        return (
         <div className="space-y-6">
           {/* Extracted Modular TurnStatusRibbon Component */}
           <TurnStatusRibbon
@@ -1357,6 +1364,40 @@ export const StudentAllocationView: React.FC<StudentAllocationViewProps> = ({ in
             </div>
           )}
 
+          {/* Gating: Only display Floor Map and Room Matrix if allocation has started AND student has entered allocation */}
+          {!canViewMap ? (
+            <div className="bg-white dark:bg-[#111F32] p-8 sm:p-12 rounded-xl border border-[#E2E6E8] dark:border-[#293B52] shadow-xs text-center space-y-4 transition-colors">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-[#F0F4F6] dark:bg-[#0A1626] border border-[#DFE3E5] dark:border-[#293B52] flex items-center justify-center text-[#2C8279] dark:text-[#84D5CA]">
+                <Clock className="w-7 h-7" />
+              </div>
+              <div className="max-w-md mx-auto space-y-2">
+                <h3 className="text-base font-bold text-[#07203C] dark:text-[#F8FAFC]">
+                  {!isCycleActive
+                    ? 'Floor Maps Locked Until Allocation Begins'
+                    : 'Join Waiting Room Queue to Unlock Floor Map'}
+                </h3>
+                <p className="text-xs text-[#627084] dark:text-[#94A3B8] leading-relaxed">
+                  {!isCycleActive
+                    ? 'The institutional room allocation cycle has not yet been opened by the Hostel Office. Floor maps, real-time bed availability, and live selection will automatically unlock once the allocation window commences.'
+                    : 'To maintain fair seat distribution and synchronized turn telemetry, floor plans and room availability are reserved for candidates actively participating in the queue. Click "Join Waiting Room Queue" above to enter.'}
+                </p>
+              </div>
+              {isCycleActive && !hasEnteredAllocation && (
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={handleJoinWaitingRoom}
+                    disabled={loading || (myProfile && myProfile.eligibility_status !== 'ELIGIBLE')}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#016A62] hover:bg-[#0d6f66] text-white text-xs font-bold rounded-xl shadow-xs transition-all disabled:opacity-50"
+                  >
+                    <span>Enter Allocation Waiting Room</span>
+                    <span>→</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
           {/* Extracted Modular FloorMapFiltersBar Component */}
           <FloorMapFiltersBar
             buildings={buildings}
@@ -2219,8 +2260,11 @@ export const StudentAllocationView: React.FC<StudentAllocationViewProps> = ({ in
               )}
             </div>
           </div>
+            </>
+          )}
         </div>
-      )}
+        );
+      })()}
 
 
       {/* Tab 3: 48-Hour Room Change Workflow */}
