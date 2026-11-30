@@ -328,25 +328,58 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
 
     // 5. Canonical database actor lookup and mapping
     // Load live role, active appointment, and building binding directly from database
-    const userRes = await database.query(
-      `SELECT u.id, u.college_id, u.college_ref_id, u.full_name, u.session_version, u.is_active,
-              col.is_active as college_is_active,
-              r.name as role_name, ur.scope_type, ur.scope_id, sp.id as profile_id,
-              st.usn as student_usn,
-              COALESCE(wa.id, da.id) as active_appointment_id,
-              COALESCE(wa.appointment_status, da.appointment_status) as active_appointment_status,
-              da.supervisor_warden_appt_id
-       FROM users u
-       JOIN user_roles ur ON u.id = ur.user_id
-       JOIN roles r ON ur.role_id = r.id
-       LEFT JOIN colleges col ON u.college_ref_id = col.id
-       LEFT JOIN student_profiles sp ON u.id = sp.user_id
-       LEFT JOIN students st ON u.id = st.user_id
-       LEFT JOIN warden_appointments wa ON u.id = wa.user_id AND wa.appointment_status = 'ACTIVE'
-       LEFT JOIN deputy_appointments da ON u.id = da.user_id AND da.appointment_status = 'ACTIVE'
-       WHERE u.id = $1`,
-      [userId]
-    );
+    let userRes: any;
+    try {
+      userRes = await database.query(
+        `SELECT u.id, u.college_id, u.college_ref_id, u.full_name, u.session_version, u.is_active,
+                col.is_active as college_is_active,
+                r.name as role_name, ur.scope_type, ur.scope_id, sp.id as profile_id,
+                st.usn as student_usn,
+                COALESCE(wa.id, da.id) as active_appointment_id,
+                COALESCE(wa.appointment_status, da.appointment_status) as active_appointment_status,
+                da.supervisor_warden_appt_id
+         FROM users u
+         JOIN user_roles ur ON u.id = ur.user_id
+         JOIN roles r ON ur.role_id = r.id
+         LEFT JOIN colleges col ON u.college_ref_id = col.id
+         LEFT JOIN student_profiles sp ON u.id = sp.user_id
+         LEFT JOIN students st ON u.id = st.user_id
+         LEFT JOIN warden_appointments wa ON u.id = wa.user_id AND wa.appointment_status = 'ACTIVE'
+         LEFT JOIN deputy_appointments da ON u.id = da.user_id AND da.appointment_status = 'ACTIVE'
+         WHERE u.id = $1`,
+        [userId]
+      );
+    } catch (queryErr: any) {
+      // Resilient fallback ONLY if the database specifically throws that relation "colleges" does not exist (e.g. pre-migration 063 schema):
+      const errMsg = (queryErr?.message || '').toLowerCase();
+      const isMissingCollegesRelation = 
+        errMsg.includes('relation "colleges" does not exist') || 
+        errMsg.includes('relation \\"colleges\\" does not exist') ||
+        (errMsg.includes('colleges') && (errMsg.includes('does not exist') || errMsg.includes('no such table')));
+
+      if (isMissingCollegesRelation) {
+        userRes = await database.query(
+          `SELECT u.id, u.college_id, u.college_ref_id, u.full_name, u.session_version, u.is_active,
+                  TRUE as college_is_active,
+                  r.name as role_name, ur.scope_type, ur.scope_id, sp.id as profile_id,
+                  st.usn as student_usn,
+                  COALESCE(wa.id, da.id) as active_appointment_id,
+                  COALESCE(wa.appointment_status, da.appointment_status) as active_appointment_status,
+                  da.supervisor_warden_appt_id
+           FROM users u
+           JOIN user_roles ur ON u.id = ur.user_id
+           JOIN roles r ON ur.role_id = r.id
+           LEFT JOIN student_profiles sp ON u.id = sp.user_id
+           LEFT JOIN students st ON u.id = st.user_id
+           LEFT JOIN warden_appointments wa ON u.id = wa.user_id AND wa.appointment_status = 'ACTIVE'
+           LEFT JOIN deputy_appointments da ON u.id = da.user_id AND da.appointment_status = 'ACTIVE'
+           WHERE u.id = $1`,
+          [userId]
+        );
+      } else {
+        throw queryErr;
+      }
+    }
 
     if (userRes.rows.length === 0) {
       throw new Error('UNAUTHORIZED: Invalid credentials');

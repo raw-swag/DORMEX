@@ -254,6 +254,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem('dormex_has_session');
     localStorage.removeItem('dormex_auth_session');
     localStorage.removeItem('dormex_current_portal');
+    try {
+      sessionStorage.removeItem('dormex_demo_onboarding_skipped');
+    } catch {}
   };
 
   const revokeAllUserSessions = async () => {
@@ -271,6 +274,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem('dormex_has_session');
     localStorage.removeItem('dormex_auth_session');
     localStorage.removeItem('dormex_current_portal');
+    try {
+      sessionStorage.removeItem('dormex_demo_onboarding_skipped');
+    } catch {}
   };
 
   return (

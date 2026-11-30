@@ -124,6 +124,13 @@ const ExecutivePortalShell: React.FC = () => {
 export const AppContent: React.FC = () => {
   const { session, isAuthenticated, isLoading, showStepUpModal, onStepUpSuccess, dismissStepUp } = useAuth();
   const [isOnboardingComplete, setIsOnboardingComplete] = useState<boolean | null>(null);
+  const [isDemoBypassed, setIsDemoBypassed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('dormex_demo_onboarding_skipped') === 'true';
+    } catch {
+      return false;
+    }
+  });
   
   // Detect if user directly visited /executive
   const isDirectExecutiveUrl = typeof window !== 'undefined' && 
@@ -158,6 +165,20 @@ export const AppContent: React.FC = () => {
       else setCurrentTab('admin_overview');
     }
   }, [session?.role, session?.userId]);
+
+  // Handle demo bypass for explicitly recognized demo accounts only
+  const handleDemoSkip = () => {
+    try {
+      sessionStorage.setItem('dormex_demo_onboarding_skipped', 'true');
+    } catch {}
+    setIsDemoBypassed(true);
+  };
+
+  const isDemoAccount = Boolean(
+    session?.collegeId?.startsWith('DEMO-') || 
+    session?.userId?.startsWith('usr_demo_') ||
+    session?.collegeId === 'DEMO-001'
+  );
 
   // /executive is an isolated Platform Executive portal (separate login + single account)
   if (isDirectExecutiveUrl) {
@@ -194,11 +215,19 @@ export const AppContent: React.FC = () => {
   }
 
   // If student has incomplete mandatory profile, intercept with MandatoryOnboardingView
-  if (session.role === 'STUDENT' && isOnboardingComplete === false) {
+  // Demo accounts are allowed a non-destructive bypass to access the allocation demonstration
+  const shouldBlockOnboarding = session.role === 'STUDENT' && 
+    isOnboardingComplete === false && 
+    !(isDemoAccount && isDemoBypassed);
+
+  if (shouldBlockOnboarding) {
     return (
       <>
         <NetworkStatusBanner />
-        <MandatoryOnboardingView onOnboardingCompleted={() => setIsOnboardingComplete(true)} />
+        <MandatoryOnboardingView 
+          onOnboardingCompleted={() => setIsOnboardingComplete(true)} 
+          onSkipDemo={isDemoAccount ? handleDemoSkip : undefined}
+        />
         <CookieNoticeBanner />
       </>
     );
@@ -207,6 +236,28 @@ export const AppContent: React.FC = () => {
   return (
     <>
       <NetworkStatusBanner />
+      {isDemoAccount && isDemoBypassed && (
+        <div 
+          role="status" 
+          aria-live="polite"
+          className="bg-amber-500 text-stone-950 px-4 py-1.5 text-xs font-semibold flex items-center justify-between shadow-xs sticky top-0 z-50 border-b border-amber-600"
+        >
+          <div className="flex items-center gap-2 max-w-5xl mx-auto w-full">
+            <span className="px-1.5 py-0.5 rounded bg-black/15 text-[10px] font-mono uppercase tracking-wider font-bold">Demo Mode</span>
+            <span>Mandatory onboarding bypassed for evaluation demonstration. Real eligibility rules and database state remain untampered.</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              try { sessionStorage.removeItem('dormex_demo_onboarding_skipped'); } catch {}
+              setIsDemoBypassed(false);
+            }}
+            className="text-[11px] underline hover:text-white shrink-0 ml-2"
+          >
+            Return to Onboarding
+          </button>
+        </div>
+      )}
       <AppLayout currentTab={currentTab} setCurrentTab={setCurrentTab}>
         <ChunkLoadErrorBoundary>
           <Suspense

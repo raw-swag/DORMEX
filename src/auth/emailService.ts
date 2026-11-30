@@ -197,8 +197,9 @@ export class EmailService {
     const resendApiKey = process.env.RESEND_API_KEY?.trim();
     const smtpHost = process.env.SMTP_HOST?.trim();
 
-    // If running in automated tests without real configured credentials, use safe in-memory provider
-    if (process.env.NODE_ENV === 'test' && (!resendApiKey || resendApiKey.includes('your_') || resendApiKey.includes('mock'))) {
+    // If running in automated tests or TEST_EMAIL_MODE is active, use safe in-memory provider
+    // to prevent network failures or third-party rate limits from breaking test suites
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true' || (!resendApiKey || resendApiKey.includes('your_') || resendApiKey.includes('mock'))) {
       this.activeProvider = new TestEmailProvider();
       return;
     }

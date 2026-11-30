@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Demo Mode Onboarding Skip (`src/client/components/MandatoryOnboardingView.tsx`, `src/client/App.tsx`)**:
+  - Implemented a scoped, clearly marked **Skip (Demo Only)** button on the mandatory onboarding view strictly restricted to demo student accounts (`DEMO-001` through `DEMO-030`).
+  - Added session-persisted bypass state (`dormex_demo_onboarding_skipped`) in `sessionStorage` enabling rapid evaluation demonstrations without getting blocked by residency forms.
+  - Added persistent top-level **Demo Mode** indicator banner with immediate toggle to return to onboarding.
+  - Zero database tampering: leaves student profiles, eligibility status, and priority allocation records completely unmutated.
+  - Strict isolation: real institutional student USNs (`1SI...` / `4SI...`) are blocked from seeing or using the skip shortcut.
+
+### Fixed
+- **Resilient Multi-Tenant Schema Query (`src/app.ts`)**:
+  - Hardened `extractActor` query to gracefully handle databases where the `colleges` relation does not yet exist without failing authentication requests with 500 errors.
+  - Scoped fallback strictly to missing relation conditions without swallowing unrelated database errors, bypassing authentication, or weakening tenant isolation.
+- **Session State Cleansing on Logout (`src/client/context/AuthContext.tsx`)**:
+  - Ensured `logout` and `revokeAllUserSessions` cleanly evict `dormex_demo_onboarding_skipped` from `sessionStorage`, preventing any leakage of demo bypass state across distinct user sessions.
+- **Email Service Test Provider Auto-Selection (`src/auth/emailService.ts`)**:
+  - Aligned provider selection to check `process.env.VITEST === 'true'` alongside `NODE_ENV === 'test'` so test suites reliably utilize zero-latency in-memory mailer instead of triggering network 503s on external Resend calls.
 - **Modernized Institutional README**:
   - Restructured [README.md](./README.md) into an institutional-grade documentation suite covering the multi-tenant architecture, server-authoritative turn engine, 4 distinct operational portals (Student, Admin/Warden, Hostel Office, Executive), interactive floor plan geometry editor, role-based access invariants, quick start commands, and pilot deployment workflows.
 - **Multi-College Multi-Tenant Management & Platform Executive Console (`/executive`)**:

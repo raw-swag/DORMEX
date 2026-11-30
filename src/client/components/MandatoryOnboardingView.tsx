@@ -9,18 +9,31 @@ import {
   AlertCircle, 
   ArrowRight, 
   Calendar,
-  Lock
+  Lock,
+  Sparkles,
+  LogOut
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 
 interface MandatoryOnboardingViewProps {
   onOnboardingCompleted: () => void;
+  onSkipDemo?: () => void;
 }
 
-export const MandatoryOnboardingView: React.FC<MandatoryOnboardingViewProps> = ({ onOnboardingCompleted }) => {
-  const { session } = useAuth();
+export const MandatoryOnboardingView: React.FC<MandatoryOnboardingViewProps> = ({ 
+  onOnboardingCompleted,
+  onSkipDemo 
+}) => {
+  const { session, logout } = useAuth();
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1);
+
+  // Check if current account is an explicit demo account
+  const isDemoAccount = Boolean(
+    session?.collegeId?.startsWith('DEMO-') || 
+    session?.userId?.startsWith('usr_demo_') ||
+    session?.collegeId === 'DEMO-001'
+  );
 
   // Form Fields
   const [studentPhone, setStudentPhone] = useState('');
@@ -164,12 +177,26 @@ export const MandatoryOnboardingView: React.FC<MandatoryOnboardingViewProps> = (
           </div>
         </div>
 
-        {/* Notice Banner */}
-        <div className="bg-[#FAF4E6] dark:bg-[#252219] border-b border-[#E8DFC9] dark:border-[#3E3828] px-6 py-3 flex items-center gap-3">
-          <AlertCircle className="w-4 h-4 text-[#9C7A2E] dark:text-[#E4BA50] shrink-0" />
-          <p className="text-xs text-[#7A5B14] dark:text-[#E4BA50]">
-            Hostel residency allotment requires validated guardian contacts and residential address. Your USN and department are permanently linked.
-          </p>
+        {/* Notice Banner & Demo Shortcut */}
+        <div className="bg-[#FAF4E6] dark:bg-[#252219] border-b border-[#E8DFC9] dark:border-[#3E3828] px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <AlertCircle className="w-4 h-4 text-[#9C7A2E] dark:text-[#E4BA50] shrink-0" />
+            <p className="text-xs text-[#7A5B14] dark:text-[#E4BA50]">
+              Hostel residency allotment requires validated guardian contacts and residential address. Your USN and department are permanently linked.
+            </p>
+          </div>
+          {isDemoAccount && onSkipDemo && (
+            <button
+              type="button"
+              onClick={onSkipDemo}
+              id="demo-skip-onboarding-btn"
+              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#2C8279] hover:bg-[#20635C] text-white text-xs font-bold shadow-xs transition-all active:scale-[0.98] border border-[#20635C]"
+              title="Shortcut for demonstration only - does not modify student database records"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-yellow-300 animate-pulse" />
+              <span>Skip (Demo Only)</span>
+            </button>
+          )}
         </div>
 
         {/* Stepper Tabs */}
@@ -537,6 +564,34 @@ export const MandatoryOnboardingView: React.FC<MandatoryOnboardingViewProps> = (
             </div>
           )}
         </form>
+
+        {/* Footer info & Demo Skip alternative */}
+        <div className="bg-[#FAFBFB] dark:bg-[#0E1A29] px-6 py-3.5 border-t border-[#E2E6E8] dark:border-[#293B52] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-[#627084] dark:text-[#91A4BA]">
+            <span>Need assistance? Contact</span>
+            <span className="font-semibold text-[#203653] dark:text-slate-200">Hostel Office (BVB Block)</span>
+          </div>
+          <div className="flex items-center gap-3">
+            {isDemoAccount && onSkipDemo && (
+              <button
+                type="button"
+                onClick={onSkipDemo}
+                className="text-xs font-semibold text-[#2C8279] dark:text-[#63D6C6] hover:underline flex items-center gap-1"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Skip to Demo Experience</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => logout()}
+              className="text-xs text-red-500 hover:text-red-600 flex items-center gap-1"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Log out</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

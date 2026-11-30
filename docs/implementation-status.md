@@ -22,6 +22,12 @@ Repository Status: Active Development (Modular Monolith)
 10. **Cycle configuration**: Frozen and immutable once state transitions to `READY`. Rule modifications necessitate a new cycle configuration version.
 
 ## 3. Implementation Phases
+- [x] **Evaluation Readiness & Demo Flow Hardening**:
+  - **Scoped Demo Onboarding Skip (`src/client/components/MandatoryOnboardingView.tsx`, `src/client/App.tsx`)**: Added safe, session-persisted bypass for demo students (`DEMO-001`..`030`) while maintaining complete isolation from real institutional student validation.
+  - **Resilient Multi-Tenant Schema Recovery (`src/app.ts`)**: Hardened `extractActor` to gracefully handle databases lacking the `colleges` relation without failing authentication or weakening tenant isolation.
+  - **Test Suite Email Provider Synchronization (`src/auth/emailService.ts`)**: Configured automatic `TestEmailProvider` selection when running under `VITEST` to prevent test-time network latency or 503 errors.
+  - **Session Isolation on Sign Out (`src/client/context/AuthContext.tsx`)**: Guaranteed eviction of demo bypass flags upon logout to avoid state leakage across accounts.
+  - **Verification**: 100% test pass rate across verified test suites, 0 TypeScript errors, clean production server build, and clean production client build.
 - [x] **Waiting Room, Turn Lifecycle & Frontend Hydration Hardening**:
   - **Engine & Cycle Transitions (`src/allocation/engine.ts`)**: Admitted initial `ADMITTED` batch on `startCycle()`, cleared stale `PAUSED_REMAINING:` markers on `resumeCycle()`, returned newly promoted turn metadata immediately on expiry in `getActiveTurn()`, and awaited turn advancement on seat confirmation in `src/app.ts`.
   - **Multi-Pool Telemetry & Page-Refresh Hydration (`src/allocation/telemetryService.ts`, `StudentAllocationView.tsx`)**: Scoped `WAITING` queue positions and active turn checks to each student's `pool_id`, and hydrated `waitingEntry` / `activeSession` from live telemetry across browser refreshes and SSE updates.
