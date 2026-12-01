@@ -1,8 +1,13 @@
 import { DatabaseService } from '../db/index.js';
 import { AuthActor, can } from '../auth/policy.js';
+import { AllocationEngineService } from '../allocation/engine.js';
 
 export class PreferencesService {
-  constructor(private db: DatabaseService) {}
+  private allocationEngine: AllocationEngineService;
+
+  constructor(private db: DatabaseService, allocationEngine?: AllocationEngineService) {
+    this.allocationEngine = allocationEngine ?? new AllocationEngineService(this.db);
+  }
 
   /**
    * Wishlist remaining seats in the student's confirmed room.
@@ -152,20 +157,39 @@ export class PreferencesService {
     }
 
     return this.db.transaction(async (client) => {
-      // 1. Verify room exists and check capacity
-      const roomRes = await client.query(`SELECT capacity FROM rooms WHERE id = $1`, [roomId]);
+      const uniquePeerPriorities = [...new Set(peerPriorityNumbers.filter((n) => Number.isInteger(n) && n > 0))];
+      if (uniquePeerPriorities.length === 0) {
+        throw new Error('INVALID_INPUT: At least one valid peer priority number is required');
+      }
+
+      // 1. Verify room exists, is active/unblocked, and check capacity
+      const roomRes = await client.query(
+        `SELECT r.capacity, r.is_blocked, r.room_number, b.is_active as building_active
+         FROM rooms r
+         JOIN floors f ON r.floor_id = f.id
+         JOIN buildings b ON f.building_id = b.id
+         WHERE r.id = $1`,
+        [roomId]
+      );
       if (roomRes.rows.length === 0) throw new Error('NOT_FOUND: Room not found');
-      const capacity = roomRes.rows[0].capacity;
+      const roomInfo = roomRes.rows[0];
+      if (!roomInfo.building_active || roomInfo.is_blocked) {
+        throw new Error('ROOM_BLOCKED: Selected room is blocked or inactive');
+      }
+      const capacity = Number(roomInfo.capacity);
+      if (capacity < 2) {
+        throw new Error(`ROOM_CAPACITY_INVALID: Room ${roomInfo.room_number} must support at least two occupants for roommate invitations`);
+      }
 
       // Group size cannot exceed room capacity
-      const totalRequested = 1 + peerPriorityNumbers.length;
+      const totalRequested = 1 + uniquePeerPriorities.length;
       if (totalRequested > capacity) {
-        throw new Error(`EXCEEDS_CAPACITY: Room capacity is ${capacity}, cannot invite ${peerPriorityNumbers.length} roommates`);
+        throw new Error(`EXCEEDS_CAPACITY: Room capacity is ${capacity}, cannot invite ${uniquePeerPriorities.length} roommates`);
       }
 
       // 2. Fetch leader's priority and details
       const leaderRes = await client.query(
-        `SELECT sp.id, sp.user_id, sp.full_name, sp.assigned_priority, r.room_number
+        `SELECT sp.id, sp.user_id, sp.full_name, sp.assigned_priority, sp.eligibility_status, sp.fee_status, r.room_number
          FROM student_profiles sp
          JOIN rooms r ON r.id = $2
          WHERE sp.id = $1`,
@@ -177,9 +201,20 @@ export class PreferencesService {
       const leaderName = leader.full_name || 'A student';
       const roomNumber = leader.room_number || '';
 
+      // Ensure leader does not already hold an allocation in a different room
+      const leaderAllocRes = await client.query(
+        `SELECT a.id, s.room_id FROM allocations a
+         JOIN seats s ON a.seat_id = s.id
+         WHERE a.cycle_id = $1 AND a.student_id = $2 AND a.status = 'CURRENT'`,
+        [cycleId, leaderStudentId]
+      );
+      if (leaderAllocRes.rows.length > 0 && leaderAllocRes.rows[0].room_id !== roomId) {
+        throw new Error('ALLOCATION_ALREADY_EXISTS: You already hold a confirmed seat in another room');
+      }
+
       // 3. Resolve target students by priority number securely
       const invitedStudentIds: { id: string; userId: string; priority: number }[] = [];
-      for (const pNum of peerPriorityNumbers) {
+      for (const pNum of uniquePeerPriorities) {
         if (pNum === leaderPriority) continue; // cannot invite self
 
         const targetRes = await client.query(
@@ -191,7 +226,25 @@ export class PreferencesService {
         if (targetRes.rows.length === 0) {
           throw new Error(`INVALID_PRIORITY: Priority #${pNum} is not an eligible registered participant`);
         }
-        invitedStudentIds.push({ id: targetRes.rows[0].id, userId: targetRes.rows[0].user_id, priority: pNum });
+        const peer = targetRes.rows[0];
+
+        // Prevent duplicate active invitation to the same peer for the same cycle & room
+        const dupRes = await client.query(
+          `SELECT rg.id FROM roommate_groups rg
+           JOIN roommate_group_members rgm ON rg.id = rgm.group_id
+           WHERE rg.cycle_id = $1 AND rg.leader_student_id = $2 AND rg.preferred_room_id = $3
+             AND rg.status = 'ACTIVE' AND rgm.student_id = $4 AND rgm.status IN ('PENDING', 'ACCEPTED')`,
+          [cycleId, leaderStudentId, roomId, peer.id]
+        );
+        if (dupRes.rows.length > 0) {
+          throw new Error(`DUPLICATE_INVITATION: An active roommate invitation for Priority #${pNum} in Room ${roomNumber} already exists`);
+        }
+
+        invitedStudentIds.push({ id: peer.id, userId: peer.user_id, priority: pNum });
+      }
+
+      if (invitedStudentIds.length === 0) {
+        throw new Error('INVALID_INPUT: Please enter at least one peer priority number different from your own');
       }
 
       // 4. Create Roommate Group record
@@ -247,43 +300,47 @@ export class PreferencesService {
   }
 
   /**
-   * Recipient responds to roommate group invitation
+   * Recipient responds to roommate group invitation.
+   * Accepting executes the complete transactional roommate allocation workflow
+   * via AllocationEngineService (validation, priority/turn check, dual bed allocation,
+   * membership/group updates, occupancy, and audit history).
    */
   async respondToRoommateInvite(
     groupId: string,
     studentProfileId: string,
     accept: boolean,
     actor: AuthActor
-  ): Promise<{ 
-    status: string;
-    groupId: string;
-    cycleId?: string;
-    preferredRoomId?: string;
-    roomNumber?: string;
-    buildingId?: string;
-    buildingName?: string;
-    floorId?: string;
-    floorNumber?: number;
-    leaderName?: string;
-    groupMembers?: Array<{ studentId: string; fullName: string; priorityNumber: number; status: string }>;
-  }> {
+  ): Promise<any> {
     if (actor.role === 'STUDENT' && actor.student_profile_id !== studentProfileId) {
       throw new Error('FORBIDDEN: Cannot respond on behalf of another student');
     }
+    if (!can(actor, 'roommate.manage', { resource_type: 'STUDENT', student_id: studentProfileId })) {
+      throw new Error('FORBIDDEN: Insufficient permissions to respond to roommate invitation');
+    }
 
-    const newStatus = accept ? 'ACCEPTED' : 'DECLINED';
+    if (accept) {
+      return this.allocationEngine.confirmRoommateGroupAllocation(groupId, studentProfileId, actor);
+    }
+
     const res = await this.db.query(
-      `UPDATE roommate_group_members SET status = $1, responded_at = CURRENT_TIMESTAMP
-       WHERE group_id = $2 AND student_id = $3
+      `UPDATE roommate_group_members SET status = 'DECLINED', responded_at = CURRENT_TIMESTAMP
+       WHERE group_id = $1 AND student_id = $2 AND status = 'PENDING'
        RETURNING id`,
-      [newStatus, groupId, studentProfileId]
+      [groupId, studentProfileId]
     );
 
     if (res.rows.length === 0) {
+      const existsRes = await this.db.query(
+        `SELECT status FROM roommate_group_members WHERE group_id = $1 AND student_id = $2`,
+        [groupId, studentProfileId]
+      );
+      if (existsRes.rows.length > 0) {
+        throw new Error(`INVITE_NOT_PENDING: Roommate invitation is already ${existsRes.rows[0].status}`);
+      }
       throw new Error('NOT_FOUND: Pending invitation for this group was not found');
     }
 
-    // Retrieve canonical invitation and room context for seamless allocation acknowledgement
+    // Retrieve canonical invitation and room context
     const groupContextRes = await this.db.query(
       `SELECT rg.id as group_id, rg.cycle_id, rg.leader_student_id, rg.preferred_room_id, r.room_number,
               r.floor_id, f.floor_number, b.id as building_id, b.name as building_name,
@@ -325,7 +382,6 @@ export class PreferencesService {
       );
       const responderName = responderRes.rows[0]?.full_name || 'A student';
       const notifId = `notif_rm_resp_${groupId}_${studentProfileId}`;
-      const actionWord = accept ? 'accepted' : 'declined';
 
       await this.db.query(
         `INSERT INTO notifications (id, user_id, category, priority, title, message, target_audience, reference_id, reference_type, author_name)
@@ -334,8 +390,8 @@ export class PreferencesService {
         [
           notifId,
           groupInfo.leader_user_id,
-          `Roommate invitation ${actionWord}`,
-          `${responderName} has ${actionWord} your roommate invitation.`,
+          `Roommate invitation declined`,
+          `${responderName} has declined your roommate invitation.`,
           groupId,
           responderName,
         ]
@@ -343,7 +399,7 @@ export class PreferencesService {
     }
 
     return {
-      status: newStatus,
+      status: 'DECLINED',
       groupId,
       cycleId: groupInfo?.cycle_id,
       preferredRoomId: groupInfo?.preferred_room_id,
@@ -390,8 +446,10 @@ export class PreferencesService {
    */
   async getStudentRoommateGroups(studentProfileId: string, cycleId: string) {
     const incomingRes = await this.db.query(
-      `SELECT rg.id as group_id, rg.cycle_id, rg.preferred_room_id, r.room_number, sp.full_name as leader_name,
-              rgm.status as my_status, rgm.priority_number,
+      `SELECT rg.id as group_id, rg.cycle_id, rg.preferred_room_id, r.room_number, r.capacity as room_capacity,
+              sp.full_name as leader_name, sp.college_id as leader_college_id,
+              rg.status as group_status, rgm.status as my_status, rgm.priority_number,
+              rgm.preferred_seat_id, s.seat_label as assigned_seat_label,
               r.floor_id, f.floor_number, b.id as building_id, b.name as building_name
        FROM roommate_group_members rgm
        JOIN roommate_groups rg ON rgm.group_id = rg.id
@@ -399,18 +457,22 @@ export class PreferencesService {
        JOIN rooms r ON rg.preferred_room_id = r.id
        JOIN floors f ON r.floor_id = f.id
        JOIN buildings b ON f.building_id = b.id
-       WHERE rgm.student_id = $1 AND rg.cycle_id = $2`,
+       LEFT JOIN allocations a ON rgm.student_id = a.student_id AND a.cycle_id = rg.cycle_id AND a.status = 'CURRENT'
+       LEFT JOIN seats s ON COALESCE(a.seat_id, rgm.preferred_seat_id) = s.id
+       WHERE rgm.student_id = $1 AND rg.cycle_id = $2 AND rg.leader_student_id != $1
+       ORDER BY rg.created_at DESC`,
       [studentProfileId, cycleId]
     );
 
     const outgoingRes = await this.db.query(
-      `SELECT rg.id as group_id, rg.cycle_id, rg.preferred_room_id, r.room_number, rg.status as group_status,
-              r.floor_id, f.floor_number, b.id as building_id, b.name as building_name
+      `SELECT rg.id as group_id, rg.cycle_id, rg.preferred_room_id, r.room_number, r.capacity as room_capacity,
+              rg.status as group_status, r.floor_id, f.floor_number, b.id as building_id, b.name as building_name
        FROM roommate_groups rg
        JOIN rooms r ON rg.preferred_room_id = r.id
        JOIN floors f ON r.floor_id = f.id
        JOIN buildings b ON f.building_id = b.id
-       WHERE rg.leader_student_id = $1 AND rg.cycle_id = $2`,
+       WHERE rg.leader_student_id = $1 AND rg.cycle_id = $2
+       ORDER BY rg.created_at DESC`,
       [studentProfileId, cycleId]
     );
 
@@ -418,12 +480,15 @@ export class PreferencesService {
     if (outgoingRes.rows.length > 0) {
       const gId = outgoingRes.rows[0].group_id;
       const memRes = await this.db.query(
-        `SELECT rgm.student_id, rgm.priority_number, rgm.status, sp.full_name
+        `SELECT rgm.student_id, rgm.priority_number, rgm.status, rgm.preferred_seat_id,
+                sp.full_name, sp.college_id, s.seat_label as assigned_seat_label
          FROM roommate_group_members rgm
          JOIN student_profiles sp ON rgm.student_id = sp.id
+         LEFT JOIN allocations a ON rgm.student_id = a.student_id AND a.cycle_id = $2 AND a.status = 'CURRENT'
+         LEFT JOIN seats s ON COALESCE(a.seat_id, rgm.preferred_seat_id) = s.id
          WHERE rgm.group_id = $1
          ORDER BY rgm.priority_number ASC`,
-        [gId]
+        [gId, cycleId]
       );
       outgoingMembers = memRes.rows;
     }

@@ -1,6 +1,6 @@
 # DORMEX Implementation Status & Technical Decisions
 
-Last Updated: 2026-11-19
+Last Updated: 2026-12-01
 Repository Status: Active Development (Modular Monolith)
 
 ## 1. System Architecture & Stack
@@ -22,6 +22,11 @@ Repository Status: Active Development (Modular Monolith)
 10. **Cycle configuration**: Frozen and immutable once state transitions to `READY`. Rule modifications necessitate a new cycle configuration version.
 
 ## 3. Implementation Phases
+- [x] **Transactional Roommate Allocation & Multi-Device Workflow Synchronization**:
+  - **Atomic Roommate Acceptance (`src/allocation/engine.ts`, `src/preferences/service.ts`)**: Implemented `confirmRoommateGroupAllocation()` with shared `verifyBuildingEligibilityPolicies()`, strict row locking, eligibility/fee/terms/turn validation, distinct bed assignment, linked `allocations`, outbox/audit events, notifications, and full rollback on failure.
+  - **API & Registry Sync (`src/app.ts`, `src/student/registry.ts`)**: Wired `PreferencesService` to `AllocationEngineService`, added HTTP `401/403/404/409/400` mapping on roommate invitation responses, enforced student IDOR protection on `GET /api/roommate-groups/student/:id`, triggered turn advancement on waiting-room join in non-test environments, and added floor metadata to `getProfile()`.
+  - **UI Real-Time Synchronization (`StudentAllocationView.tsx`, `AdminDashboard.tsx`, `StudentRegistryView.tsx`)**: Surfaced incoming/outgoing roommate invites regardless of floor-map lock state, synchronized allocation refresh across devices, bound cohort turn indicators to live cycle telemetry with 4-second polling, and surfaced `allocated_seat_id` in the registry and dossier views.
+  - **Automated Verification**: Expanded `tests/roommate_acceptance_allocation.test.ts`, `tests/phase4_workflows.test.ts`, and `tests/notifications.test.ts`; verified clean typecheck, builds, and full test suite pass.
 - [x] **Evaluation Readiness & Demo Flow Hardening**:
   - **Scoped Demo Onboarding Skip (`src/client/components/MandatoryOnboardingView.tsx`, `src/client/App.tsx`)**: Added safe, session-persisted bypass for demo students (`DEMO-001`..`030`) while maintaining complete isolation from real institutional student validation.
   - **Resilient Multi-Tenant Schema Recovery (`src/app.ts`)**: Hardened `extractActor` to gracefully handle databases lacking the `colleges` relation without failing authentication or weakening tenant isolation.

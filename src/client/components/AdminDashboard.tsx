@@ -245,9 +245,18 @@ export const AdminDashboard: React.FC = () => {
     fetchActiveTurnTelemetry(cycleId);
     const interval = setInterval(() => {
       fetchActiveTurnTelemetry(cycleId);
+      loadData();
+      if (selectedFloorId) {
+        apiFetch(`/api/floors/${selectedFloorId}/rooms`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((rms) => {
+            if (Array.isArray(rms)) setRooms(rms);
+          })
+          .catch(() => {});
+      }
     }, 4000);
     return () => clearInterval(interval);
-  }, [session?.role, session?.userId]);
+  }, [session?.role, session?.userId, selectedFloorId]);
 
   const handleUpdateCycleStatus = async (cycleId: string, status: string) => {
     setActionMsg(null);
@@ -908,8 +917,12 @@ export const AdminDashboard: React.FC = () => {
               <tbody className="divide-y divide-[#DFE3E5]">
                 {filteredStudents.slice(0, 10).map((stu, idx) => {
                   const rank = stu.assigned_priority || (idx + 1);
-                  const isTurnActive = rank === 1;
                   const isAllocated = Boolean(stu.allocated_seat_id);
+                  const isTurnActive =
+                    !isAllocated &&
+                    isCycleActive &&
+                    (activeCycleTelemetry?.candidate?.studentId === stu.id ||
+                      (!activeCycleTelemetry?.hasActiveTurn && stu.waiting_status === 'ACTIVE_TURN'));
 
                   return (
                     <tr

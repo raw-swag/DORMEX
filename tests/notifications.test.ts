@@ -214,6 +214,20 @@ describe('DORMEX Notification & Announcement System Suite', () => {
     );
     expect(inviterIncoming).toBeUndefined();
 
+    // Ensure active cycle and active turn for DEMO-001 before target student accepts
+    await request(app)
+      .post('/api/allocation-cycles/cyc_bvb_pilot_2026/start')
+      .set('x-user-id', 'usr_office')
+      .set('x-role', 'HOSTEL_OFFICE');
+    const joinRes = await request(app)
+      .post('/api/allocation-cycles/cyc_bvb_pilot_2026/join')
+      .set('x-user-id', 'usr_demo_001')
+      .set('x-role', 'STUDENT')
+      .send({ studentProfileId: 'prof_demo_001' });
+    if (joinRes.body?.poolId) {
+      await request(app).post(`/api/allocation-pools/${joinRes.body.poolId}/advance`);
+    }
+
     // 7d. Target student DEMO-002 responds ACCEPT
     const respRes = await request(app)
       .post(`/api/roommate-groups/${groupId}/respond`)

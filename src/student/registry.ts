@@ -412,6 +412,8 @@ export class StudentRegistryService {
               a.seat_id as allocated_seat_id,
               s.seat_label as allocated_seat_label,
               r.room_number as allocated_room_number,
+              fl.floor_number as allocated_floor_number,
+              fl.label as allocated_floor_name,
               b.name as allocated_building_name
        FROM student_profiles sp
        JOIN users u ON sp.user_id = u.id

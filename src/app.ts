@@ -219,7 +219,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   const studentRegistry = new StudentRegistryService(database);
   const institutionalStudentService = new InstitutionalStudentService(database);
   const buildingEligibilityService = new BuildingEligibilityService(database);
-  const preferencesService = new PreferencesService(database);
+  const preferencesService = new PreferencesService(database, allocationEngine);
   const operationsService = new OperationsService(database);
   const notificationService = new NotificationService(database);
   const admissionService = new StudentAdmissionService(database);
@@ -2345,6 +2345,9 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       const actor = await extractActor(req);
       const { studentProfileId } = req.body as any;
       const res = await allocationEngine.joinWaitingRoom(req.params.id, studentProfileId, actor);
+      if (process.env.NODE_ENV !== 'test' && res.poolId) {
+        await allocationEngine.advancePoolTurn(res.poolId).catch(() => {});
+      }
       return reply.send(res);
     } catch (err: any) {
             const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
@@ -2724,21 +2727,40 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     try {
       const actor = await extractActor(req);
       const { studentProfileId, accept } = req.body as any;
-      const res = await preferencesService.respondToRoommateInvite(req.params.id, studentProfileId, accept, actor);
+      const targetStudentId = studentProfileId || actor.student_profile_id;
+      const res = await preferencesService.respondToRoommateInvite(req.params.id, targetStudentId, Boolean(accept), actor);
       return reply.send(res);
     } catch (err: any) {
-            const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
-      return reply.code(code).send({ error: err.message });
+      const msg = err.message || '';
+      let code = 400;
+      if (msg.startsWith('UNAUTHORIZED')) code = 401;
+      else if (msg.startsWith('FORBIDDEN') || msg.startsWith('NOT_YOUR_TURN')) code = 403;
+      else if (msg.startsWith('NOT_FOUND')) code = 404;
+      else if (
+        msg.startsWith('SEAT_UNAVAILABLE') ||
+        msg.startsWith('ALLOCATION_ALREADY_EXISTS') ||
+        msg.startsWith('INSUFFICIENT_BEDS') ||
+        msg.startsWith('INVITE_NOT_PENDING') ||
+        msg.startsWith('INVITE_UNAVAILABLE') ||
+        msg.startsWith('DUPLICATE_INVITATION')
+      ) {
+        code = 409;
+      }
+      return reply.code(code).send({ error: msg });
     }
   });
 
   app.get('/api/roommate-groups/student/:id', async (req: any, reply) => {
     try {
+      const actor = await extractActor(req);
+      if (actor.role === 'STUDENT' && actor.student_profile_id !== req.params.id) {
+        return reply.code(403).send({ error: 'FORBIDDEN: Students can only view their own roommate invitations' });
+      }
       const cycleId = req.query?.cycleId || 'cyc_bvb_pilot_2026';
       const groups = await preferencesService.getStudentRoommateGroups(req.params.id, cycleId);
       return reply.send(groups);
     } catch (err: any) {
-      return reply.code(400).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 

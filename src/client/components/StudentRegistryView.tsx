@@ -560,11 +560,17 @@ export const StudentRegistryView: React.FC = () => {
                               </div>
                             </td>
                             <td className="py-3 px-3">
-                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded whitespace-nowrap ${
-                                isFeeVerified ? 'bg-[#9DEFE3]/50 dark:bg-[#07362E] text-[#005049] dark:text-[#4ADE80]' : 'bg-[#FFDAD6] dark:bg-[#381E10] text-[#93000A] dark:text-[#FB923C]'
-                              }`}>
-                                {isFeeVerified ? `Eligible Turn ${priority}` : 'Doc Pending'}
-                              </span>
+                              {stu.allocated_seat_id ? (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded whitespace-nowrap bg-[#E7F2ED] dark:bg-[#07362E] text-[#1E7B54] dark:text-[#4ADE80] font-mono">
+                                  Allocated · {stu.allocated_seat_id}
+                                </span>
+                              ) : (
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded whitespace-nowrap ${
+                                  isFeeVerified ? 'bg-[#9DEFE3]/50 dark:bg-[#07362E] text-[#005049] dark:text-[#4ADE80]' : 'bg-[#FFDAD6] dark:bg-[#381E10] text-[#93000A] dark:text-[#FB923C]'
+                                }`}>
+                                  {isFeeVerified ? `Eligible Turn ${priority}` : 'Doc Pending'}
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 px-3 text-right">
                               <button className="px-2 py-1 bg-[#07203C] dark:bg-[#17283D] hover:bg-[#203653] dark:hover:bg-[#253D5B] text-white rounded text-[10px] font-bold transition-colors">
@@ -615,8 +621,13 @@ export const StudentRegistryView: React.FC = () => {
                         </span>
                       </div>
                       <span className="text-xs text-[#8A9FC1] font-mono">
-                        USN: {activeDossier.college_id} · {activeDossier.department} 6th Sem · Merit Quota
+                        USN: {activeDossier.college_id} · {activeDossier.department} 6th Sem · {activeDossier.quota_category || 'MERIT'} Quota
                       </span>
+                      {activeDossier.allocated_seat_id && (
+                        <span className="text-[11px] text-[#9DEFE3] font-mono font-bold mt-0.5">
+                          Allocated Bed: {activeDossier.allocated_seat_id}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <BadgeCheck className="w-6 h-6 text-[#84D5CA]" />
