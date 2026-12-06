@@ -75,17 +75,22 @@ export async function buildApp(
     });
   }
 
+  const isAllowedOrigin = (origin: string): boolean => {
+    if (serverConfig.isDevelopment || serverConfig.isTest) return true;
+    if (serverConfig.corsAllowedOrigins.includes(origin)) return true;
+    if (
+      serverConfig.isStaging &&
+      /^https:\/\/dormex-[a-z0-9-]+-saugat-rauniyars-projects\.vercel\.app$/.test(origin)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   await app.register(cors, {
     origin: (origin, cb) => {
       if (!origin) return cb(null, true);
-      if (serverConfig.isDevelopment || serverConfig.isTest) return cb(null, true);
-      if (serverConfig.corsAllowedOrigins.includes(origin)) {
-        return cb(null, true);
-      }
-      if (
-        serverConfig.isStaging &&
-        /^https:\/\/dormex-[a-z0-9-]+-saugat-rauniyars-projects\.vercel\.app$/.test(origin)
-      ) {
+      if (isAllowedOrigin(origin)) {
         return cb(null, true);
       }
       return cb(new Error('CORS_POLICY_VIOLATION: Origin not allowed by CORS policy'), false);
@@ -211,9 +216,8 @@ export async function buildApp(
       try {
         const u = new URL(candidateHeader);
         const requestOrigin = `${u.protocol}//${u.host}`;
-        const approved = serverConfig.corsAllowedOrigins;
 
-        if (!approved.includes(requestOrigin)) {
+        if (!isAllowedOrigin(requestOrigin)) {
           return reply.code(403).send({
             error: 'CSRF_PROTECTION_VIOLATION: Cross-origin mutation request rejected',
           });
