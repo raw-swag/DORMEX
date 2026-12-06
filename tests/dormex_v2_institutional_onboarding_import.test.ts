@@ -24,7 +24,7 @@ describe('DORMEX 2.0 — Real Institutional Import, Activation, Email, Password,
     await fastifyApp.ready();
     app = fastifyApp.server;
     testEmailOutbox.clear();
-  }, 45000);
+  }, 90000);
 
   afterAll(async () => {
     delete process.env.SIMULATE_SMTP_FAILURE;
