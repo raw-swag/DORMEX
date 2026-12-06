@@ -82,6 +82,12 @@ export async function buildApp(
       if (serverConfig.corsAllowedOrigins.includes(origin)) {
         return cb(null, true);
       }
+      if (
+        serverConfig.isStaging &&
+        /^https:\/\/dormex-[a-z0-9-]+-saugat-rauniyars-projects\.vercel\.app$/.test(origin)
+      ) {
+        return cb(null, true);
+      }
       return cb(new Error('CORS_POLICY_VIOLATION: Origin not allowed by CORS policy'), false);
     },
     credentials: true,
