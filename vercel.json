@@ -2,10 +2,6 @@
   "version": 2,
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "https://dormex-api.onrender.com/api/$1"
-    },
-    {
       "source": "/health",
       "destination": "https://dormex-api.onrender.com/health"
     },
