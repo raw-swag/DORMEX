@@ -1,6 +1,7 @@
 import { DatabaseService } from '../db/index.js';
 import { AuthActor, can } from '../auth/policy.js';
 import { WaitingRoomTelemetryService } from './telemetryService.js';
+import { defaultEmailService } from '../auth/emailService.js';
 
 export interface JoinWaitingRoomResult {
   entryId: string;
@@ -96,6 +97,12 @@ export class AllocationEngineService {
     const canAdmitPriority = currentlyAdmitted < maxCap;
 
     // Pick next candidate that satisfies eligibility
+    // Lock waiting_room_entries rows first (compatible with both PostgreSQL outer-join rules and pg-mem)
+    await client.query(
+      `SELECT id FROM waiting_room_entries WHERE cycle_id = $1 AND status = 'WAITING' FOR UPDATE`,
+      [cycleId]
+    );
+
     const waitingRes = await client.query(
       `SELECT wre.id, wre.student_id, sp.quota_category, sp.assigned_priority, syp.assigned_priority as yearwise_priority
        FROM waiting_room_entries wre
@@ -107,8 +114,7 @@ export class AllocationEngineService {
        ORDER BY COALESCE(syp.assigned_priority, sp.assigned_priority, wre.priority_number) ASC,
                 wre.joined_at ASC,
                 sp.college_id ASC,
-                wre.id ASC
-       FOR UPDATE`,
+                wre.id ASC`,
       [cycleId]
     );
 
@@ -353,15 +359,12 @@ export class AllocationEngineService {
       }
       const poolId = poolRes.rows[0].id;
 
-      // 4. Server-computed priority (authoritative, cannot be supplied by client)
-      // Checks building-wise student_year_priority first, then profile assigned_priority, then FIFO
-      let priorityNumber = student.yearwise_priority || student.assigned_priority;
-      if (!priorityNumber) {
-        const countRes = await client.query(
-          `SELECT COUNT(*) as cnt FROM waiting_room_entries WHERE pool_id = $1`,
-          [poolId]
+      // 4. Server-computed verified priority (authoritative, cannot be supplied by client or derived via FIFO)
+      const priorityNumber = student.yearwise_priority || student.assigned_priority;
+      if (!priorityNumber || !Number.isInteger(Number(priorityNumber)) || Number(priorityNumber) < 1) {
+        throw new Error(
+          'PRIORITY_PENDING: Priority Pending — Hostel Office must assign a verified priority number before entering allocation turns'
         );
-        priorityNumber = parseInt(countRes.rows[0].cnt, 10) + 1;
       }
 
       // 5. Insert or return existing waiting room entry
@@ -556,6 +559,7 @@ export class AllocationEngineService {
          LEFT JOIN student_year_priority syp ON (st.usn = syp.student_usn OR sp.college_id = syp.student_usn)
               AND syp.academic_year = sp.academic_year
          WHERE wre.pool_id = $1 AND wre.status IN ('WAITING', 'ADMITTED')
+           AND COALESCE(syp.assigned_priority, sp.assigned_priority, wre.priority_number) > 0
          ORDER BY CASE WHEN wre.status = 'ADMITTED' THEN 0 ELSE 1 END ASC,
                   COALESCE(syp.assigned_priority, sp.assigned_priority, wre.priority_number) ASC,
                   wre.joined_at ASC,
@@ -898,6 +902,14 @@ export class AllocationEngineService {
     if (this.telemetryService && affectedCycleId) {
       this.telemetryService.broadcastCycleUpdate(affectedCycleId);
     }
+
+    // Best-effort post-commit transactional allocation confirmation email via Resend
+    await this.dispatchAllocationEmail(
+      result.studentId,
+      result.buildingName || 'Hostel',
+      result.roomNumber || '',
+      result.seatLabel || result.seatId
+    ).catch(() => {});
 
     return result;
   }
@@ -1433,7 +1445,7 @@ export class AllocationEngineService {
                   fullName: cand.full_name,
                   collegeId: cand.college_id,
                   department: cand.department,
-                  priorityNumber: cand.assigned_priority || cand.priority_number || 1,
+                  priorityNumber: cand.assigned_priority ?? cand.priority_number ?? null,
                 }
               : null,
             totalWaiting,
@@ -1473,7 +1485,7 @@ export class AllocationEngineService {
         fullName: sess.full_name,
         collegeId: sess.college_id,
         department: sess.department,
-        priorityNumber: sess.assigned_priority || sess.priority_number || 1,
+        priorityNumber: sess.assigned_priority ?? sess.priority_number ?? null,
       },
       totalWaiting,
       totalAdmitted,
@@ -2142,6 +2154,68 @@ export class AllocationEngineService {
       this.telemetryService.broadcastCycleUpdate(affectedCycleId);
     }
 
+    // Best-effort post-commit transactional emails for roommate allocation confirmation
+    await Promise.all([
+      this.dispatchAllocationEmail(
+        txResult.leaderAllocation.studentId,
+        txResult.buildingName,
+        txResult.roomNumber,
+        txResult.leaderAllocation.seatLabel
+      ),
+      this.dispatchAllocationEmail(
+        txResult.inviteeAllocation.studentId,
+        txResult.buildingName,
+        txResult.roomNumber,
+        txResult.inviteeAllocation.seatLabel
+      ),
+    ]).catch(() => {});
+
     return txResult;
+  }
+
+  private async dispatchAllocationEmail(
+    studentProfileId: string,
+    buildingName: string,
+    roomNumber: string,
+    seatLabel: string
+  ): Promise<void> {
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
+      return;
+    }
+    try {
+      const stuRes = await this.db.query(
+        `SELECT u.id as user_id, u.college_id, u.email, COALESCE(sp.full_name, u.full_name) as full_name
+         FROM student_profiles sp
+         JOIN users u ON sp.user_id = u.id
+         WHERE sp.id = $1`,
+        [studentProfileId]
+      );
+      const row = stuRes.rows[0];
+      if (!row?.email) return;
+
+      const delivery = await defaultEmailService.sendAllocationConfirmationEmail(row.email, {
+        fullName: row.full_name || row.college_id,
+        usn: row.college_id,
+        buildingName,
+        roomNumber,
+        seatLabel,
+      });
+      await this.db.query(
+        `INSERT INTO email_delivery_logs (
+          id, recipient_user_id, recipient_email, student_usn, purpose,
+          provider, status, provider_message_id, error_message
+        ) VALUES ($1, $2, $3, $4, 'ALLOCATION_CONFIRMED', $5, $6, $7, $8)`,
+        [
+          `eml_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          row.user_id,
+          row.email,
+          row.college_id,
+          delivery.provider,
+          delivery.success ? 'SENT' : 'FAILED',
+          delivery.messageId || null,
+          delivery.error || null,
+        ]
+      );
+    } catch {}
   }
 }

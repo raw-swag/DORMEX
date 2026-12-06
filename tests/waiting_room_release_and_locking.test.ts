@@ -270,7 +270,7 @@ describe('DORMEX Phase 2: Priority Window Release & Locking Strategy Suite', () 
       const poolId = 'pool_race_join_refill';
       await setupBaseFixtures(cycleId, poolId);
 
-      const cand1 = await createCandidate(1, 'GENERAL');
+      const cand1 = await createCandidate(1, 'GENERAL', 201);
       const actor1: AuthActor = {
         id: cand1.userId,
         college_id: cand1.collegeId,

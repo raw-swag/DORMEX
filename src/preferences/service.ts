@@ -1,6 +1,7 @@
 import { DatabaseService } from '../db/index.js';
 import { AuthActor, can } from '../auth/policy.js';
 import { AllocationEngineService } from '../allocation/engine.js';
+import { defaultEmailService } from '../auth/emailService.js';
 
 export class PreferencesService {
   private allocationEngine: AllocationEngineService;
@@ -156,7 +157,7 @@ export class PreferencesService {
       throw new Error('FORBIDDEN: Insufficient permissions to create roommate group');
     }
 
-    return this.db.transaction(async (client) => {
+    const txOut = await this.db.transaction(async (client) => {
       const uniquePeerPriorities = [...new Set(peerPriorityNumbers.filter((n) => Number.isInteger(n) && n > 0))];
       if (uniquePeerPriorities.length === 0) {
         throw new Error('INVALID_INPUT: At least one valid peer priority number is required');
@@ -212,15 +213,45 @@ export class PreferencesService {
         throw new Error('ALLOCATION_ALREADY_EXISTS: You already hold a confirmed seat in another room');
       }
 
-      // 3. Resolve target students by priority number securely
+      // 3. Resolve target students by priority number securely, scoped to cycle academic year & tenant
+      const cycleMetaRes = await client.query(
+        `SELECT academic_year, college_ref_id FROM allocation_cycles WHERE id = $1`,
+        [cycleId]
+      );
+      const cycleAcademicYear: number | null = cycleMetaRes.rows[0]?.academic_year ?? null;
+      const cycleCollegeRefId: string | null = cycleMetaRes.rows[0]?.college_ref_id ?? null;
+
       const invitedStudentIds: { id: string; userId: string; priority: number }[] = [];
       for (const pNum of uniquePeerPriorities) {
         if (pNum === leaderPriority) continue; // cannot invite self
 
+        const params: any[] = [pNum];
+        const filters = [
+          `(sp.assigned_priority = $1 OR syp.assigned_priority = $1)`,
+          `sp.eligibility_status = 'ELIGIBLE'`,
+        ];
+        if (cycleAcademicYear !== null) {
+          params.push(cycleAcademicYear);
+          filters.push(`sp.academic_year = $${params.length}`);
+        }
+        if (cycleCollegeRefId) {
+          params.push(cycleCollegeRefId);
+          if (cycleCollegeRefId === 'col_sit_tumakuru') {
+            filters.push(`(u.college_ref_id IS NULL OR u.college_ref_id = $${params.length})`);
+          } else {
+            filters.push(`u.college_ref_id = $${params.length}`);
+          }
+        }
+
         const targetRes = await client.query(
-          `SELECT id, user_id, assigned_priority FROM student_profiles 
-           WHERE assigned_priority = $1 AND eligibility_status = 'ELIGIBLE'`,
-          [pNum]
+          `SELECT sp.id, sp.user_id, COALESCE(syp.assigned_priority, sp.assigned_priority) as assigned_priority
+           FROM student_profiles sp
+           JOIN users u ON sp.user_id = u.id
+           LEFT JOIN students st ON sp.college_id = st.usn OR sp.user_id = st.user_id
+           LEFT JOIN student_year_priority syp ON (st.usn = syp.student_usn OR sp.college_id = syp.student_usn)
+                AND syp.academic_year = sp.academic_year
+           WHERE ${filters.join(' AND ')}`,
+          params
         );
 
         if (targetRes.rows.length === 0) {
@@ -297,6 +328,52 @@ export class PreferencesService {
 
       return { groupId, invitedCount: invitedStudentIds.length };
     });
+
+    if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
+      try {
+        const metaRes = await this.db.query(
+          `SELECT rgm.student_id, u.id as user_id, u.college_id, u.email, sp.full_name as invitee_name,
+                  lsp.full_name as leader_name, r.room_number, b.name as building_name
+           FROM roommate_group_members rgm
+           JOIN roommate_groups rg ON rgm.group_id = rg.id
+           JOIN rooms r ON rg.preferred_room_id = r.id
+           JOIN floors f ON r.floor_id = f.id
+           JOIN buildings b ON f.building_id = b.id
+           JOIN student_profiles lsp ON rg.leader_student_id = lsp.id
+           JOIN student_profiles sp ON rgm.student_id = sp.id
+           JOIN users u ON sp.user_id = u.id
+           WHERE rgm.group_id = $1 AND rgm.student_id != rg.leader_student_id`,
+          [txOut.groupId]
+        );
+        for (const row of metaRes.rows) {
+          if (!row.email) continue;
+          const delivery = await defaultEmailService.sendRoommateInvitationEmail(row.email, {
+            inviteeName: row.invitee_name || row.college_id,
+            leaderName: row.leader_name || 'A student',
+            roomNumber: row.room_number,
+            buildingName: row.building_name,
+          });
+          await this.db.query(
+            `INSERT INTO email_delivery_logs (
+              id, recipient_user_id, recipient_email, student_usn, purpose,
+              provider, status, provider_message_id, error_message
+            ) VALUES ($1, $2, $3, $4, 'ROOMMATE_INVITATION', $5, $6, $7, $8)`,
+            [
+              `eml_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+              row.user_id,
+              row.email,
+              row.college_id,
+              delivery.provider,
+              delivery.success ? 'SENT' : 'FAILED',
+              delivery.messageId || null,
+              delivery.error || null,
+            ]
+          ).catch(() => {});
+        }
+      } catch {}
+    }
+
+    return txOut;
   }
 
   /**
@@ -319,7 +396,31 @@ export class PreferencesService {
     }
 
     if (accept) {
-      return this.allocationEngine.confirmRoommateGroupAllocation(groupId, studentProfileId, actor);
+      const acceptedRes = await this.allocationEngine.confirmRoommateGroupAllocation(groupId, studentProfileId, actor);
+      if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {
+        try {
+          const leaderEmailRes = await this.db.query(
+            `SELECT u.id as user_id, u.college_id, u.email, sp.full_name as leader_name
+             FROM roommate_groups rg
+             JOIN student_profiles sp ON rg.leader_student_id = sp.id
+             JOIN users u ON sp.user_id = u.id
+             WHERE rg.id = $1`,
+            [groupId]
+          );
+          const lRow = leaderEmailRes.rows[0];
+          const inviteeName = acceptedRes.groupMembers?.find((m: any) => m.studentId === studentProfileId)?.fullName || 'Your roommate';
+          if (lRow?.email) {
+            await defaultEmailService.sendRoommateResponseEmail(lRow.email, {
+              leaderName: lRow.leader_name || lRow.college_id,
+              inviteeName,
+              accepted: true,
+              roomNumber: acceptedRes.roomNumber || '',
+              seatLabel: acceptedRes.inviteeAllocation?.seatLabel,
+            }).catch(() => {});
+          }
+        } catch {}
+      }
+      return acceptedRes;
     }
 
     const res = await this.db.query(

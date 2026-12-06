@@ -278,7 +278,7 @@ export function getDatabaseService(forceMemory: boolean = false): DatabaseServic
     return dbInstance;
   }
 
-  const isProduction = process.env.NODE_ENV === 'production';
+  const isProduction = process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'production';
   if (isProduction && !process.env.DATABASE_URL && !forceMemory) {
     throw new Error('FATAL_DATABASE_CONFIG: Production requires an externally supplied DATABASE_URL (PostgreSQL)');
   }

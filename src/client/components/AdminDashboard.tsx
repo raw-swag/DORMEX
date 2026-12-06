@@ -765,7 +765,9 @@ export const AdminDashboard: React.FC = () => {
                         </div>
                         <span className="text-xs text-[#44474D] dark:text-[#94A3B8]">
                           {hasTurn
-                            ? `${candidate?.department || 'Department Registered'} · Priority #${candidate?.priorityNumber || 1}`
+                            ? `${candidate?.department || 'Department Registered'} · ${
+                                candidate?.priorityNumber != null ? `Priority #${candidate.priorityNumber}` : 'Priority Pending'
+                              }`
                             : (isCycleActive ? 'Waiting for queue check' : 'Cycle must be explicitly started by Admin')}
                         </span>
                         <span className="text-xs text-[#016A62] dark:text-[#84D5CA] font-semibold mt-0.5">
@@ -916,7 +918,7 @@ export const AdminDashboard: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-[#DFE3E5]">
                 {filteredStudents.slice(0, 10).map((stu, idx) => {
-                  const rank = stu.assigned_priority || (idx + 1);
+                  const rank = stu.assigned_priority;
                   const isAllocated = Boolean(stu.allocated_seat_id);
                   const isTurnActive =
                     !isAllocated &&
@@ -932,7 +934,7 @@ export const AdminDashboard: React.FC = () => {
                       }`}
                     >
                       <td className="py-3 px-4 font-mono font-bold text-[#07203C]">
-                        #{String(rank).padStart(2, '0')}
+                        {rank != null ? `#${String(rank).padStart(2, '0')}` : 'Pending'}
                       </td>
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-2.5">

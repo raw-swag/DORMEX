@@ -192,7 +192,7 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
     const originalSimulateFailure = process.env.SIMULATE_SMTP_FAILURE;
 
     const expectedNeutralMessage =
-      "If an eligible institutional account matches the supplied identifier, the password recovery request has been received. Follow the recovery instructions provided through your institution's approved process. For assistance, contact the Hostel Office Desk (OFF001).";
+      "If an eligible institutional account matches the supplied identifier, the password recovery request has been received. Follow the recovery instructions provided through your institution's approved process. For assistance, contact the Hostel Office Desk.";
 
     try {
       // Clear isolated test outbox
@@ -315,13 +315,16 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
 
       // 10. Comprehensive 5-Combination Matrix (4 existence/config combos + SMTP Failure):
       // Comb 1: Existing account + SMTP missing
+      const savedResendKey = process.env.RESEND_API_KEY;
       await db.query(`DELETE FROM password_reset_tokens WHERE purpose = 'PASSWORD_RESET'`);
+      await db.query(`DELETE FROM auth_rate_limits`);
       delete process.env.SMTP_HOST;
       delete process.env.SMTP_USER;
       delete process.env.RESEND_API_KEY;
       delete process.env.SIMULATE_SMTP_FAILURE;
       process.env.NODE_ENV = 'production';
       const c1Existing = await request(app).post('/api/auth/forgot-password').send({ identifier: 'DEMO-001' });
+      expect(c1Existing.status).toBe(200);
       expect(testEmailOutbox.getLastDeliveryOutcome()).toBe('OFFICE_ASSISTANCE');
 
       // Comb 2: Nonexistent account + SMTP missing

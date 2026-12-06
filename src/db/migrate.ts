@@ -1,7 +1,7 @@
 import { DatabaseService, getDatabaseService } from './index.js';
 import { runMigrations } from './schema.js';
 import { seedDatabase } from './seed.js';
-import { ALL_33_SCHEMA_TABLES } from './schema_manifest.js';
+import { ALL_33_SCHEMA_TABLES, NEWER_MIGRATION_TABLES, POST_065_SCHEMA_EXTENSIONS } from './schema_manifest.js';
 
 export interface MigrationRecord {
   id: string;
@@ -403,22 +403,111 @@ export const MIGRATION_MANIFESTS: MigrationManifest[] = [
     customChecks: async (client) => {
       const tables = ['users', 'students', 'allocation_cycles', 'complaints'];
       for (const tbl of tables) {
-        try {
-          await client.query(`ALTER TABLE ${tbl} ADD COLUMN IF NOT EXISTS college_ref_id TEXT REFERENCES colleges(id) ON DELETE SET NULL`);
-        } catch {}
+        await client.query(`ALTER TABLE ${tbl} ADD COLUMN IF NOT EXISTS college_ref_id TEXT REFERENCES colleges(id) ON DELETE SET NULL`);
       }
-      try {
-        await client.query(`CREATE INDEX IF NOT EXISTS idx_users_college_ref ON users (college_ref_id)`);
-        await client.query(`CREATE INDEX IF NOT EXISTS idx_students_college_ref ON students (college_ref_id)`);
-        await client.query(`CREATE INDEX IF NOT EXISTS idx_cycles_college_ref ON allocation_cycles (college_ref_id)`);
-        await client.query(`CREATE INDEX IF NOT EXISTS idx_complaints_college_ref ON complaints (college_ref_id)`);
-      } catch {}
+      await client.query(`CREATE INDEX IF NOT EXISTS idx_users_college_ref ON users (college_ref_id)`);
+      await client.query(`CREATE INDEX IF NOT EXISTS idx_students_college_ref ON students (college_ref_id)`);
+      await client.query(`CREATE INDEX IF NOT EXISTS idx_cycles_college_ref ON allocation_cycles (college_ref_id)`);
+      await client.query(`CREATE INDEX IF NOT EXISTS idx_complaints_college_ref ON complaints (college_ref_id)`);
       for (const tbl of ['users', 'students', 'allocation_cycles', 'complaints', 'buildings']) {
-        try {
-          await client.query(
-            `UPDATE ${tbl} SET college_ref_id = 'col_sit_tumakuru' WHERE college_ref_id IS NULL AND EXISTS (SELECT 1 FROM colleges WHERE id = 'col_sit_tumakuru')`
-          );
-        } catch {}
+        await client.query(
+          `UPDATE ${tbl} SET college_ref_id = 'col_sit_tumakuru' WHERE college_ref_id IS NULL AND EXISTS (SELECT 1 FROM colleges WHERE id = 'col_sit_tumakuru')`
+        );
+      }
+    },
+  },
+  {
+    id: '20261201_015_institutional_import_and_email',
+    name: '065_institutional_import_and_email',
+    tables: [],
+    customChecks: async (client) => {
+      const statements = [
+        `ALTER TABLE users ADD COLUMN IF NOT EXISTS activated_at TIMESTAMP WITH TIME ZONE`,
+        `ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE`,
+        `ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS correction_reason TEXT`,
+        `ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS college_ref_id TEXT REFERENCES colleges(id) ON DELETE SET NULL`,
+        `UPDATE student_profiles SET college_ref_id = 'col_sit_tumakuru' WHERE college_ref_id IS NULL AND EXISTS (SELECT 1 FROM colleges WHERE id = 'col_sit_tumakuru')`,
+        `DROP INDEX IF EXISTS uq_student_profiles_pool_priority`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS uq_student_profiles_pool_priority ON student_profiles (college_ref_id, academic_year, quota_category, assigned_priority) WHERE assigned_priority IS NOT NULL`,
+        `CREATE TABLE IF NOT EXISTS student_import_batches (
+          id TEXT PRIMARY KEY,
+          source_filename TEXT NOT NULL,
+          file_sha256 TEXT,
+          college_ref_id TEXT REFERENCES colleges(id) ON DELETE SET NULL,
+          total_rows INT NOT NULL DEFAULT 0,
+          regular_2025_count INT NOT NULL DEFAULT 0,
+          excluded_count INT NOT NULL DEFAULT 0,
+          review_required_count INT NOT NULL DEFAULT 0,
+          valid_count INT NOT NULL DEFAULT 0,
+          duplicate_count INT NOT NULL DEFAULT 0,
+          invalid_count INT NOT NULL DEFAULT 0,
+          imported_count INT NOT NULL DEFAULT 0,
+          skipped_existing_count INT NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'PREVIEW' CHECK (status IN ('PREVIEW', 'APPROVED', 'COMPLETED', 'PARTIAL')),
+          summary_json TEXT,
+          uploaded_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          approved_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          approved_at TIMESTAMP WITH TIME ZONE,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )`,
+        `CREATE TABLE IF NOT EXISTS student_import_rows (
+          id TEXT PRIMARY KEY,
+          batch_id TEXT NOT NULL REFERENCES student_import_batches(id) ON DELETE CASCADE,
+          source_row INT,
+          usn TEXT,
+          full_name TEXT,
+          generated_email TEXT,
+          department_code TEXT,
+          department_name TEXT,
+          admission_year INT,
+          academic_year INT,
+          current_semester INT,
+          verification_status TEXT NOT NULL,
+          import_eligible BOOLEAN NOT NULL DEFAULT FALSE,
+          validation_errors TEXT,
+          imported_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_student_import_rows_batch ON student_import_rows (batch_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_student_import_rows_usn ON student_import_rows (usn)`,
+        `CREATE TABLE IF NOT EXISTS email_delivery_logs (
+          id TEXT PRIMARY KEY,
+          recipient_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+          recipient_email TEXT NOT NULL,
+          student_usn TEXT,
+          purpose TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('SENT', 'FAILED', 'PENDING')),
+          provider_message_id TEXT,
+          error_message TEXT,
+          attempt_count INT NOT NULL DEFAULT 1,
+          import_batch_id TEXT REFERENCES student_import_batches(id) ON DELETE SET NULL,
+          sent_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_usn ON email_delivery_logs (student_usn)`,
+        `CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_batch ON email_delivery_logs (import_batch_id)`,
+        `CREATE INDEX IF NOT EXISTS idx_email_delivery_logs_status ON email_delivery_logs (status)`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS uq_users_college_id_lower ON users (LOWER(college_id))`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_lower ON users (LOWER(email)) WHERE email IS NOT NULL`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS uq_students_usn_lower ON students (LOWER(usn))`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS uq_students_email_lower ON students (LOWER(email))`,
+      ];
+      const isPgMemTest = process.env.VITEST === 'true' && !process.env.ISOLATED_PG_TEST_URL;
+      for (const stmt of statements) {
+        if (isPgMemTest && (stmt.includes('LOWER(') || stmt.trimStart().startsWith('CREATE TABLE IF NOT EXISTS'))) continue;
+        await client.query(stmt);
+      }
+      if (!isPgMemTest) {
+        for (const tbl of NEWER_MIGRATION_TABLES.filter((t) =>
+          ['colleges', 'permission_delegations', 'system_settings', 'database_backups', 'system_incidents', 'student_import_batches', 'student_import_rows', 'email_delivery_logs'].includes(t.tableName)
+        )) {
+          await verifyTableStructure(client, tbl);
+        }
+        for (const ext of POST_065_SCHEMA_EXTENSIONS) {
+          await verifyTableStructure(client, ext);
+        }
       }
     },
   },
@@ -689,8 +778,31 @@ export async function reconcileAndRunMigrations(
       // Apply DDL statements idempotently (CREATE TABLE IF NOT EXISTS, CREATE INDEX IF NOT EXISTS)
       await runMigrations(db);
 
-      // Safe institutional roles and published terms check
-      await seedDatabase(db);
+      // Safe institutional roles and published terms check (never seed demo/test data in production)
+      if (!isProd) {
+        await seedDatabase(db);
+      } else {
+        const prodRoles = [
+          ['role_student', 'STUDENT', 'Student resident'],
+          ['role_proctor', 'PROCTOR', 'Faculty proctor'],
+          ['role_warden', 'WARDEN', 'Building Warden'],
+          ['role_deputy_warden', 'DEPUTY_WARDEN', 'Deputy Building Warden'],
+          ['role_chief_warden', 'CHIEF_WARDEN', 'Chief Warden across all hostels'],
+          ['role_hostel_office', 'HOSTEL_OFFICE', 'Hostel Office Administrator'],
+          ['role_super_admin', 'SUPER_ADMIN', 'Super Administrator with system override'],
+        ];
+        for (const [id, name, desc] of prodRoles) {
+          await db.query(
+            `INSERT INTO roles (id, name, description) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`,
+            [id, name, desc]
+          );
+        }
+        await db.query(
+          `INSERT INTO terms_documents (id, version, title, content, content_hash, is_published)
+           VALUES ('terms_v1', 1, 'Hostel Room Responsibility & Allocation Agreement (2026-27)', 'Official institutional hostel terms.', 'hash_terms_v1_pilot', TRUE)
+           ON CONFLICT (id) DO NOTHING`
+        );
+      }
     }
 
     // Wrap migration verification and ledger updates in an atomic database transaction

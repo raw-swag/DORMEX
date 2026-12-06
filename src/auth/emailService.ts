@@ -193,18 +193,20 @@ export class EmailService {
       return;
     }
 
-    // Provider auto-selection based on environment configuration
     const resendApiKey = process.env.RESEND_API_KEY?.trim();
     const smtpHost = process.env.SMTP_HOST?.trim();
+    const isProductionEnv =
+      (process.env.DORMEX_APP_ENV || process.env.NODE_ENV || '').trim().toLowerCase() === 'production' &&
+      process.env.VITEST !== 'true';
+    const isTestEnv = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
 
-    // If running in automated tests or TEST_EMAIL_MODE is active, use safe in-memory provider
-    // to prevent network failures or third-party rate limits from breaking test suites
-    if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true' || (!resendApiKey || resendApiKey.includes('your_') || resendApiKey.includes('mock'))) {
+    // In test environments, use deterministic in-memory test provider to avoid external API flakiness
+    if (isTestEnv) {
       this.activeProvider = new TestEmailProvider();
       return;
     }
 
-    if (resendApiKey && !resendApiKey.includes('your_')) {
+    if (resendApiKey && !resendApiKey.includes('your_') && !resendApiKey.includes('mock')) {
       const fromAddr = process.env.EMAIL_FROM || 'DORMEX SIT <onboarding@resend.dev>';
       const isRestricted = process.env.DORMEX_APP_ENV === 'staging' || process.env.RESTRICT_EMAIL_DELIVERY === 'true';
       const allowlist = (process.env.STAGING_EMAIL_ALLOWLIST || process.env.EMAIL_RECIPIENT_ALLOWLIST || '')
@@ -221,6 +223,9 @@ export class EmailService {
         process.env.SMTP_PASS || '',
         fromAddr
       );
+    } else if (isProductionEnv) {
+      // Production MUST fail closed instead of pretending delivery succeeded via an in-memory mock
+      this.activeProvider = new ResendEmailProvider('');
     } else {
       this.activeProvider = new TestEmailProvider();
     }
@@ -256,17 +261,31 @@ export class EmailService {
     });
   }
 
-  async sendPasswordResetToken(toEmail: string, rawToken: string, userCollegeId: string): Promise<EmailDeliveryResult> {
-    const text = `Siddaganga Institute of Technology, Tumakuru\nDORMEX Hostel Residency Portal\n\nPassword reset was requested for account ${userCollegeId}.\nYour single-use reset token:\n${rawToken}\n\nThis token expires in 15 minutes. If you did not request this, contact the Hostel Office Desk immediately.`;
+  async sendPasswordResetToken(
+    toEmail: string,
+    rawToken: string,
+    userCollegeId: string,
+    resetUrl?: string
+  ): Promise<EmailDeliveryResult> {
+    const safeUrl = resetUrl ? escapeHtml(resetUrl) : '';
+    const safeUsn = escapeHtml(userCollegeId);
+    const safeToken = escapeHtml(rawToken);
+    const linkLineText = resetUrl ? `\nReset link:\n${resetUrl}\n` : '';
+    const text = `Siddaganga Institute of Technology, Tumakuru\nDORMEX Hostel Residency Portal\n\nPassword reset was requested for account ${userCollegeId}.${linkLineText}\nYour single-use reset token:\n${rawToken}\n\nThis token expires in 15 minutes. If you did not request this, contact the Hostel Office Desk immediately.`;
+    const linkHtml = resetUrl
+      ? `<p style="margin: 18px 0;"><a href="${safeUrl}" style="display:inline-block;padding:12px 22px;background:#2C8279;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">Reset DORMEX Password</a></p>`
+      : '';
     const html = `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #E2E6E8; border-radius: 12px; background: #ffffff;">
         <h2 style="color: #203653; margin-top: 0;">DORMEX Password Recovery</h2>
         <p style="color: #627084; font-size: 14px;">Siddaganga Institute of Technology, Tumakuru</p>
-        <p style="font-size: 14px; color: #203653;">A password reset was requested for account <strong>${userCollegeId}</strong>.</p>
-        <div style="background: #F0F4F6; padding: 16px; border-radius: 8px; font-family: monospace; font-size: 16px; word-break: break-all; margin: 16px 0;">
-          ${rawToken}
+        <p style="font-size: 14px; color: #203653;">A password reset was requested for account <strong>${safeUsn}</strong>.</p>
+        ${linkHtml}
+        <p style="font-size: 12px; color: #627084;">Or paste this single-use reset token into the recovery screen:</p>
+        <div style="background: #F0F4F6; padding: 14px; border-radius: 8px; font-family: monospace; font-size: 14px; word-break: break-all; margin: 12px 0;">
+          ${safeToken}
         </div>
-        <p style="font-size: 12px; color: #C93B3B;"><strong>Security Notice:</strong> This token is valid for 15 minutes. Never share this code with anyone.</p>
+        <p style="font-size: 12px; color: #C93B3B;"><strong>Security Notice:</strong> This token is valid for 15 minutes and can only be used once. Never share it with anyone.</p>
       </div>
     `;
     return this.activeProvider.sendEmail({
@@ -277,6 +296,158 @@ export class EmailService {
       purpose: 'PASSWORD_RESET',
     });
   }
+
+  async sendAccountActivationEmail(
+    toEmail: string,
+    activationUrl: string,
+    fullName: string,
+    usn: string
+  ): Promise<EmailDeliveryResult> {
+    const safeName = escapeHtml(fullName || usn);
+    const safeUsn = escapeHtml(usn);
+    const safeUrl = escapeHtml(activationUrl);
+    const text = `Hello ${fullName || usn},\n\nYour DORMEX Hostel Residency account for Siddaganga Institute of Technology (${usn}) has been prepared by the Hostel Office.\n\nActivate your account and set your personal password using the single-use link below (expires in 24 hours):\n${activationUrl}\n\nIf you did not expect this message, contact the SIT Hostel Office.`;
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #E2E6E8; border-radius: 14px; overflow: hidden; background: #ffffff;">
+        <div style="background: #203653; padding: 20px 24px;">
+          <h1 style="color: #ffffff; margin: 0; font-size: 19px;">DORMEX &mdash; SIT Hostel Portal</h1>
+          <p style="color: #B7C6D8; margin: 4px 0 0 0; font-size: 12px;">Siddaganga Institute of Technology, Tumakuru</p>
+        </div>
+        <div style="padding: 24px; color: #263345;">
+          <p style="margin-top: 0; font-size: 14px;">Hello <strong>${safeName}</strong>,</p>
+          <p style="font-size: 14px; line-height: 1.5; color: #627084;">Your institutional hostel portal account for USN <strong style="font-family: monospace; color: #203653;">${safeUsn}</strong> is ready for activation. Click the button below to choose your own secure password.</p>
+          <p style="margin: 22px 0; text-align: center;">
+            <a href="${safeUrl}" style="display:inline-block;padding:12px 24px;background:#2C8279;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">Activate Account &amp; Set Password</a>
+          </p>
+          <p style="font-size: 12px; color: #627084;">This activation link expires in <strong>24 hours</strong> and can only be used once. Do not share this link with anyone.</p>
+        </div>
+      </div>
+    `;
+    return this.activeProvider.sendEmail({
+      to: toEmail,
+      subject: `DORMEX SIT — Activate your hostel portal account (${usn})`,
+      html,
+      text,
+      purpose: 'ACCOUNT_ACTIVATION',
+    });
+  }
+
+  async sendPasswordResetConfirmation(toEmail: string, fullName: string, usn: string): Promise<EmailDeliveryResult> {
+    const safeName = escapeHtml(fullName || usn);
+    const safeUsn = escapeHtml(usn);
+    const text = `Hello ${fullName || usn},\n\nYour DORMEX password for ${usn} was reset successfully and prior sessions were revoked. If you did not perform this change, contact the SIT Hostel Office immediately.`;
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #E2E6E8; border-radius: 12px; background: #ffffff;">
+        <h2 style="color: #203653; margin-top: 0;">Password Reset Confirmed</h2>
+        <p style="font-size: 14px; color: #263345;">Hello <strong>${safeName}</strong>, the password for institutional account <strong style="font-family: monospace;">${safeUsn}</strong> has been reset and previous sessions were revoked.</p>
+        <p style="font-size: 12px; color: #C93B3B;">If you did not perform this change, contact the SIT Hostel Office immediately.</p>
+      </div>
+    `;
+    return this.activeProvider.sendEmail({
+      to: toEmail,
+      subject: 'DORMEX — Password Reset Confirmation',
+      html,
+      text,
+      purpose: 'PASSWORD_RESET_CONFIRMATION',
+    });
+  }
+
+  async sendPasswordChangeConfirmation(toEmail: string, fullName: string, usn: string): Promise<EmailDeliveryResult> {
+    const safeName = escapeHtml(fullName || usn);
+    const safeUsn = escapeHtml(usn);
+    const text = `Hello ${fullName || usn},\n\nYour DORMEX password for ${usn} was changed successfully. Other active sessions were invalidated. If you did not perform this change, contact the SIT Hostel Office immediately.`;
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #E2E6E8; border-radius: 12px; background: #ffffff;">
+        <h2 style="color: #203653; margin-top: 0;">Password Changed Successfully</h2>
+        <p style="font-size: 14px; color: #263345;">Hello <strong>${safeName}</strong>, the password for institutional account <strong style="font-family: monospace;">${safeUsn}</strong> was updated from Settings and prior sessions were invalidated.</p>
+        <p style="font-size: 12px; color: #C93B3B;">If you did not perform this change, contact the SIT Hostel Office immediately.</p>
+      </div>
+    `;
+    return this.activeProvider.sendEmail({
+      to: toEmail,
+      subject: 'DORMEX — Password Change Confirmation',
+      html,
+      text,
+      purpose: 'PASSWORD_CHANGE_CONFIRMATION',
+    });
+  }
+
+  async sendAllocationConfirmationEmail(
+    toEmail: string,
+    details: { fullName: string; usn: string; buildingName: string; roomNumber: string; seatLabel: string }
+  ): Promise<EmailDeliveryResult> {
+    const safeName = escapeHtml(details.fullName || details.usn);
+    const text = `Hello ${details.fullName || details.usn},\n\nYour hostel allocation at Siddaganga Institute of Technology is confirmed.\nBuilding: ${details.buildingName}\nRoom: ${details.roomNumber}\nBed / Seat: ${details.seatLabel}`;
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #E2E6E8; border-radius: 12px; background: #ffffff;">
+        <h2 style="color: #016A62; margin-top: 0;">Hostel Seat Allocation Confirmed</h2>
+        <p style="font-size: 14px; color: #263345;">Hello <strong>${safeName}</strong> (${escapeHtml(details.usn)}), your hostel room allocation has been confirmed:</p>
+        <ul style="font-size: 14px; color: #203653;">
+          <li><strong>Building:</strong> ${escapeHtml(details.buildingName)}</li>
+          <li><strong>Room:</strong> ${escapeHtml(details.roomNumber)}</li>
+          <li><strong>Seat / Bed:</strong> ${escapeHtml(details.seatLabel)}</li>
+        </ul>
+      </div>
+    `;
+    return this.activeProvider.sendEmail({
+      to: toEmail,
+      subject: `DORMEX — Hostel Allocation Confirmed (Room ${details.roomNumber})`,
+      html,
+      text,
+      purpose: 'ALLOCATION_CONFIRMED',
+    });
+  }
+
+  async sendRoommateInvitationEmail(
+    toEmail: string,
+    details: { inviteeName: string; leaderName: string; roomNumber: string; buildingName: string }
+  ): Promise<EmailDeliveryResult> {
+    const text = `Hello ${details.inviteeName},\n\n${details.leaderName} has invited you to join a roommate group for Room ${details.roomNumber} (${details.buildingName}). Sign in to your DORMEX student portal to accept or decline.`;
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #E2E6E8; border-radius: 12px; background: #ffffff;">
+        <h2 style="color: #203653; margin-top: 0;">Roommate Group Invitation</h2>
+        <p style="font-size: 14px; color: #263345;">Hello <strong>${escapeHtml(details.inviteeName)}</strong>, <strong>${escapeHtml(details.leaderName)}</strong> invited you to Room <strong>${escapeHtml(details.roomNumber)}</strong> (${escapeHtml(details.buildingName)}). Sign in to DORMEX to accept or decline.</p>
+      </div>
+    `;
+    return this.activeProvider.sendEmail({
+      to: toEmail,
+      subject: `DORMEX — Roommate Invitation for Room ${details.roomNumber}`,
+      html,
+      text,
+      purpose: 'ROOMMATE_INVITATION',
+    });
+  }
+
+  async sendRoommateResponseEmail(
+    toEmail: string,
+    details: { leaderName: string; inviteeName: string; accepted: boolean; roomNumber: string; seatLabel?: string }
+  ): Promise<EmailDeliveryResult> {
+    const verb = details.accepted ? 'accepted' : 'declined';
+    const seatSuffix = details.accepted && details.seatLabel ? ` Assigned Bed: ${details.seatLabel}.` : '';
+    const text = `Hello ${details.leaderName},\n\n${details.inviteeName} has ${verb} your roommate invitation for Room ${details.roomNumber}.${seatSuffix}`;
+    const html = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #E2E6E8; border-radius: 12px; background: #ffffff;">
+        <h2 style="color: #203653; margin-top: 0;">Roommate Invitation ${details.accepted ? 'Accepted' : 'Declined'}</h2>
+        <p style="font-size: 14px; color: #263345;">Hello <strong>${escapeHtml(details.leaderName)}</strong>, <strong>${escapeHtml(details.inviteeName)}</strong> has ${verb} your invitation for Room <strong>${escapeHtml(details.roomNumber)}</strong>.${escapeHtml(seatSuffix)}</p>
+      </div>
+    `;
+    return this.activeProvider.sendEmail({
+      to: toEmail,
+      subject: `DORMEX — Roommate Invitation ${details.accepted ? 'Accepted' : 'Declined'}`,
+      html,
+      text,
+      purpose: 'ROOMMATE_RESPONSE',
+    });
+  }
+}
+
+function escapeHtml(str: string): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 /**

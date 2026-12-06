@@ -10,6 +10,8 @@ export type SystemRole =
 export type PermissionAction =
   | 'student.view_self'
   | 'student.manage'
+  | 'student.create'
+  | 'student.import'
   | 'student.edit_priority'
   | 'fee.verify'
   | 'terms.accept'
@@ -106,7 +108,6 @@ export const ROLE_PERMISSIONS: Record<SystemRole, PermissionAction[]> = {
   CHIEF_WARDEN: [
     'student.view_self',
     'student.manage',
-    'student.edit_priority',
     'inventory.view',
     'inventory.manage',
     'floor_plan.edit',
@@ -129,6 +130,8 @@ export const ROLE_PERMISSIONS: Record<SystemRole, PermissionAction[]> = {
   HOSTEL_OFFICE: [
     'student.view_self',
     'student.manage',
+    'student.create',
+    'student.import',
     'student.edit_priority',
     'fee.verify',
     'terms.manage',
@@ -151,7 +154,6 @@ export const ROLE_PERMISSIONS: Record<SystemRole, PermissionAction[]> = {
     'demo.access',
     'student.view_self',
     'student.manage',
-    'student.edit_priority',
     'fee.verify',
     'terms.manage',
     'inventory.view',

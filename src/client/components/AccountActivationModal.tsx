@@ -14,15 +14,17 @@ import {
 } from 'lucide-react';
 
 interface AccountActivationModalProps {
+  initialToken?: string;
   onSuccess: () => void;
   onCancel: () => void;
 }
 
 export const AccountActivationModal: React.FC<AccountActivationModalProps> = ({
+  initialToken = '',
   onSuccess,
   onCancel,
 }) => {
-  const [tokenInput, setTokenInput] = useState('');
+  const [tokenInput, setTokenInput] = useState(initialToken);
   const [passwordInput, setPasswordInput] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);

@@ -1,16 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   ShieldCheck, 
   User, 
   Phone, 
   MapPin, 
-  CreditCard, 
   CheckCircle, 
   AlertCircle, 
   ArrowRight, 
   Calendar,
   Lock,
-  Sparkles,
   LogOut
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
@@ -18,22 +16,15 @@ import { useAuth } from '../context/AuthContext';
 
 interface MandatoryOnboardingViewProps {
   onOnboardingCompleted: () => void;
-  onSkipDemo?: () => void;
 }
 
 export const MandatoryOnboardingView: React.FC<MandatoryOnboardingViewProps> = ({ 
   onOnboardingCompleted,
-  onSkipDemo 
 }) => {
   const { session, logout } = useAuth();
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1);
-
-  // Check if current account is an explicit demo account
-  const isDemoAccount = Boolean(
-    session?.collegeId?.startsWith('DEMO-') || 
-    session?.userId?.startsWith('usr_demo_') ||
-    session?.collegeId === 'DEMO-001'
-  );
+  const [missingFields, setMissingFields] = useState<string[]>([]);
+  const [correctionReason, setCorrectionReason] = useState<string | null>(null);
 
   // Form Fields
   const [studentPhone, setStudentPhone] = useState('');
@@ -53,6 +44,36 @@ export const MandatoryOnboardingView: React.FC<MandatoryOnboardingViewProps> = (
   const [localGuardianRelationship, setLocalGuardianRelationship] = useState('');
   const [localGuardianPhone, setLocalGuardianPhone] = useState('');
   const [localGuardianAddress, setLocalGuardianAddress] = useState('');
+
+  // Hydrate previously persisted details from backend so incomplete or flagged profiles preserve entered fields
+  useEffect(() => {
+    if (!session?.profileId) return;
+    apiFetch(`/api/students/${session.profileId}/onboarding-status`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data) return;
+        if (Array.isArray(data.missingFields)) setMissingFields(data.missingFields);
+        if (data.correctionReason) setCorrectionReason(data.correctionReason);
+        const s = data.savedProfile;
+        if (s) {
+          if (s.student_phone) setStudentPhone(s.student_phone);
+          if (s.date_of_birth) setDateOfBirth(s.date_of_birth);
+          if (s.gender) setGender(s.gender);
+          if (s.parent_name) setParentName(s.parent_name);
+          if (s.parent_relationship) setParentRelationship(s.parent_relationship);
+          if (s.parent_phone) setParentPhone(s.parent_phone);
+          if (s.permanent_address) setPermanentAddress(s.permanent_address);
+          if (s.city) setCity(s.city);
+          if (s.state) setState(s.state);
+          if (s.pincode) setPincode(s.pincode);
+          if (s.local_guardian_name) setLocalGuardianName(s.local_guardian_name);
+          if (s.local_guardian_relationship) setLocalGuardianRelationship(s.local_guardian_relationship);
+          if (s.local_guardian_phone) setLocalGuardianPhone(s.local_guardian_phone);
+          if (s.local_guardian_address) setLocalGuardianAddress(s.local_guardian_address);
+        }
+      })
+      .catch(() => {});
+  }, [session?.profileId]);
 
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -177,25 +198,19 @@ export const MandatoryOnboardingView: React.FC<MandatoryOnboardingViewProps> = (
           </div>
         </div>
 
-        {/* Notice Banner & Demo Shortcut */}
-        <div className="bg-[#FAF4E6] dark:bg-[#252219] border-b border-[#E8DFC9] dark:border-[#3E3828] px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        {/* Institutional Verification Notice & Correction Banner */}
+        <div className="bg-[#FAF4E6] dark:bg-[#252219] border-b border-[#E8DFC9] dark:border-[#3E3828] px-6 py-3 space-y-2">
           <div className="flex items-center gap-3">
             <AlertCircle className="w-4 h-4 text-[#9C7A2E] dark:text-[#E4BA50] shrink-0" />
             <p className="text-xs text-[#7A5B14] dark:text-[#E4BA50]">
               Hostel residency allotment requires validated guardian contacts and residential address. Your USN and department are permanently linked.
+              {missingFields.length > 0 && ` Missing required fields: ${missingFields.join(', ')}.`}
             </p>
           </div>
-          {isDemoAccount && onSkipDemo && (
-            <button
-              type="button"
-              onClick={onSkipDemo}
-              id="demo-skip-onboarding-btn"
-              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#2C8279] hover:bg-[#20635C] text-white text-xs font-bold shadow-xs transition-all active:scale-[0.98] border border-[#20635C]"
-              title="Shortcut for demonstration only - does not modify student database records"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-yellow-300 animate-pulse" />
-              <span>Skip (Demo Only)</span>
-            </button>
+          {correctionReason && (
+            <div className="p-2.5 rounded-lg bg-[#FDE8E8] dark:bg-[#3D1A1A] border border-[#F8B4B4] text-xs text-[#C93B3B] dark:text-[#F87171]">
+              <strong>Correction Requested by Hostel Office:</strong> {correctionReason}
+            </div>
           )}
         </div>
 
@@ -565,23 +580,13 @@ export const MandatoryOnboardingView: React.FC<MandatoryOnboardingViewProps> = (
           )}
         </form>
 
-        {/* Footer info & Demo Skip alternative */}
+        {/* Footer info */}
         <div className="bg-[#FAFBFB] dark:bg-[#0E1A29] px-6 py-3.5 border-t border-[#E2E6E8] dark:border-[#293B52] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2 text-[#627084] dark:text-[#91A4BA]">
             <span>Need assistance? Contact</span>
             <span className="font-semibold text-[#203653] dark:text-slate-200">Hostel Office (BVB Block)</span>
           </div>
           <div className="flex items-center gap-3">
-            {isDemoAccount && onSkipDemo && (
-              <button
-                type="button"
-                onClick={onSkipDemo}
-                className="text-xs font-semibold text-[#2C8279] dark:text-[#63D6C6] hover:underline flex items-center gap-1"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Skip to Demo Experience</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => logout()}

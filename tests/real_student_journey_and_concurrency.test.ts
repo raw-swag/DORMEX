@@ -21,10 +21,10 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
 
   describe('1. Real Student Identity Lifecycle & Account Isolation', () => {
     it('registers student with real institutional USN and resolves identity through /api/auth/me', async () => {
-      // 1. Register student
+      // 1. Register student via Hostel Office & activate account
       const regRes = await request(app)
         .post('/api/institutional-students')
-        .set('x-user-id', 'usr_admin')
+        .set('x-user-id', 'usr_office')
         .send({
           usn: '1SI25CS088',
           full_name: 'Tanvi Hegde',
@@ -36,6 +36,14 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
 
       expect(regRes.status).toBe(201);
       expect(regRes.body.student.usn).toBe('1SI25CS088');
+
+      const actRes = await request(app)
+        .post('/api/auth/activate-account')
+        .send({
+          token: regRes.body.activationToken,
+          initialPassword: 'TanviSecure#2026',
+        });
+      expect(actRes.status).toBe(200);
 
       // 2. Query /api/auth/me using authenticated student user id
       const meRes = await request(app)
@@ -62,11 +70,11 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
       expect(foreignRes.body.error).toContain('FORBIDDEN');
     });
 
-    it('records immutable audit log when administrative staff updates yearwise priority', async () => {
+    it('records immutable audit log when Hostel Office updates yearwise priority', async () => {
       // Assign priority #3 for 1SI25CS088 in bld_bvb
       const prioRes = await request(app)
         .put('/api/institutional-students/1SI25CS088/year-priority')
-        .set('x-user-id', 'usr_admin')
+        .set('x-user-id', 'usr_office')
         .send({
           academicYear: 1,
           assignedPriority: 3,
@@ -191,10 +199,10 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
     let seatB1Id = 'st_rm_bvb_212_B';
 
     beforeAll(async () => {
-      // Create second student
-      await request(app)
+      // Create second student via Hostel Office & activate
+      const reg2 = await request(app)
         .post('/api/institutional-students')
-        .set('x-user-id', 'usr_admin')
+        .set('x-user-id', 'usr_office')
         .send({
           usn: '1SI25CS077',
           full_name: 'Varun Patel',
@@ -202,7 +210,11 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
           academic_year: 1,
           current_semester: 1,
           gender: 'MALE',
+          assigned_priority: 1,
         });
+      await request(app)
+        .post('/api/auth/activate-account')
+        .send({ token: reg2.body.activationToken, initialPassword: 'VarunSecure#2026' });
 
       // Create cycle and pool
       await db.query(`
@@ -324,10 +336,10 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
 
       expect(confirmRes.status).toBe(200);
 
-      // Now create third student who attempts to claim the same seat
-      await request(app)
+      // Now create third student via Hostel Office who attempts to claim the same seat
+      const reg3 = await request(app)
         .post('/api/institutional-students')
-        .set('x-user-id', 'usr_admin')
+        .set('x-user-id', 'usr_office')
         .send({
           usn: '1SI25CS055',
           full_name: 'Rahul Joshi',
@@ -335,7 +347,11 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
           academic_year: 1,
           current_semester: 1,
           gender: 'MALE',
+          assigned_priority: 2,
         });
+      await request(app)
+        .post('/api/auth/activate-account')
+        .send({ token: reg3.body.activationToken, initialPassword: 'RahulSecure#2026' });
 
       await db.query(`UPDATE student_profiles SET eligibility_status = 'ELIGIBLE', profile_submitted = TRUE, profile_status = 'COMPLETE' WHERE id = 'prof_1si25cs055'`);
       await db.query(`UPDATE students SET eligibility_status = 'ELIGIBLE', onboarding_status = 'COMPLETE' WHERE usn = '1SI25CS055'`);

@@ -67,6 +67,7 @@ export const PortalSelectionView: React.FC = () => {
 
   // Reset Password Execution State
   const [resetTokenInput, setResetTokenInput] = useState<string>('');
+  const [initialActivationToken, setInitialActivationToken] = useState<string>('');
   const [resetTokenTouched, setResetTokenTouched] = useState<boolean>(false);
   const [resetTokenError, setResetTokenError] = useState<string | null>(null);
   const [newPasswordInput, setNewPasswordInput] = useState<string>('');
@@ -77,6 +78,25 @@ export const PortalSelectionView: React.FC = () => {
   const forgotPasswordTriggerRef = useRef<HTMLButtonElement | null>(null);
   const modalContainerRef = useRef<HTMLDivElement | null>(null);
   const modalCloseButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  // Support email activation and password reset deep links (/?mode=activate&token=... or /?mode=reset-password&token=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const mode = (params.get('mode') || '').toLowerCase();
+    const token = (params.get('token') || '').trim();
+    const path = window.location.pathname.toLowerCase();
+
+    if ((mode === 'activate' || path.startsWith('/activate')) && token) {
+      setSelectedPortal('STUDENT');
+      setInitialActivationToken(token);
+      setShowActivationModal(true);
+    } else if ((mode === 'reset-password' || path.startsWith('/reset-password')) && token) {
+      setSelectedPortal('STUDENT');
+      setResetTokenInput(token);
+      setShowRecoveryModal(true);
+    }
+  }, []);
 
   const handlePortalSelect = (portal: 'STUDENT' | 'ADMIN' | 'HOSTEL_OFFICE') => {
     setSelectedPortal(portal);
@@ -392,10 +412,10 @@ export const PortalSelectionView: React.FC = () => {
                 </div>
                 <p className="text-xs text-[#627084] dark:text-[#B7C6D8] mt-1.5 leading-relaxed">
                   {selectedPortal === 'STUDENT'
-                    ? 'Enter your Student USN (e.g., 1SI25CS001) or college email and password.'
+                    ? 'Enter your Student USN (e.g., 1SI25CS217) or SIT email (@sit.ac.in) and password.'
                     : selectedPortal === 'ADMIN'
-                    ? 'Enter your Staff ID (e.g., ADM001, WRD001) or email and password. Administrative roles require email OTP verification.'
-                    : 'Enter your Admissions desk ID (e.g., OFF001) or official office email and password. Office roles require email OTP verification.'}
+                    ? 'Enter your Staff ID or official administrative email and password. Administrative roles require email OTP verification.'
+                    : 'Enter your Hostel Office Desk ID or official office email and password. Office roles require email OTP verification.'}
                 </p>
               </div>
 
@@ -408,7 +428,7 @@ export const PortalSelectionView: React.FC = () => {
                   >
                     <span>
                       {selectedPortal === 'STUDENT'
-                        ? 'Student USN / College Email'
+                        ? 'Student USN / SIT Email'
                         : selectedPortal === 'ADMIN'
                         ? 'Staff ID / Administrator Email'
                         : 'Office Desk ID / Official Email'}
@@ -431,10 +451,10 @@ export const PortalSelectionView: React.FC = () => {
                       onBlur={handleAuthIdBlur}
                       placeholder={
                         selectedPortal === 'STUDENT'
-                          ? 'e.g. 1SI25CS042 or student@sit.ac.in'
+                          ? 'e.g. 1SI25CS217 or 1si25cs217@sit.ac.in'
                           : selectedPortal === 'ADMIN'
-                          ? 'e.g. ADM001 or WRD001'
-                          : 'e.g. OFF001'
+                          ? 'e.g. Staff ID or warden@sit.ac.in'
+                          : 'e.g. Office ID or hosteloffice@sit.ac.in'
                       }
                       className={`w-full text-xs font-mono bg-[#F7F6F1] dark:bg-[#0A1626] border rounded-xl px-3.5 py-3 pr-10 text-[#203653] dark:text-[#F1F5F9] placeholder-[#627084]/60 outline-none transition-all ${
                         authIdTouched && authIdError
@@ -807,6 +827,7 @@ export const PortalSelectionView: React.FC = () => {
       {/* Account Activation Modal */}
       {showActivationModal && (
         <AccountActivationModal
+          initialToken={initialActivationToken}
           onSuccess={() => {
             setShowActivationModal(false);
           }}

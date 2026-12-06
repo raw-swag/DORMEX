@@ -101,11 +101,12 @@ describe('DORMEX Comprehensive Verification Suite', () => {
 
       const res1 = await engine.joinWaitingRoom('cyc_fall_2026', 'prof_stu_1', student1);
       expect(res1.status).toBe('WAITING');
-      expect(res1.priorityNumber).toBe(1);
+      expect(res1.priorityNumber).toBe(9001);
 
       const res3 = await engine.joinWaitingRoom('cyc_fall_2026', 'prof_stu_3', student3);
       expect(res3.status).toBe('WAITING');
-      expect(res3.priorityNumber).toBe(2);
+      expect(res3.priorityNumber).toBe(9003);
+      expect(res1.priorityNumber).toBeLessThan(res3.priorityNumber);
 
       // Advance turn: only Student 1 gets the turn
       const session = await engine.advancePoolTurn(res1.poolId);

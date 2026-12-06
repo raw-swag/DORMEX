@@ -19,8 +19,10 @@ import { DormexLogo } from './DormexLogo.js';
 import { NotificationCenter } from './NotificationCenter.js';
 import { MobileBottomNav } from './MobileBottomNav.js';
 import { ThemeToggle } from './ThemeToggle.js';
+import { AccountSettingsModal } from './AccountSettingsModal.js';
 import { getNavigationForRole } from '../config/navigation.js';
 import { usePWAInstall } from '../context/PWAInstallContext.js';
+import { KeyRound } from 'lucide-react';
 
 interface LayoutProps {
   currentTab: string;
@@ -32,6 +34,7 @@ export const AppLayout: React.FC<LayoutProps> = ({ currentTab, setCurrentTab, ch
   const { session, logout } = useAuth();
   const { isInstalled, openInstallPrompt } = usePWAInstall();
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   if (!session) return null;
 
@@ -148,6 +151,18 @@ export const AppLayout: React.FC<LayoutProps> = ({ currentTab, setCurrentTab, ch
 
               <button
                 type="button"
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  setSettingsOpen(true);
+                }}
+                className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold text-[#84D5CA] hover:text-white bg-[#112947] rounded-xl transition-colors border border-[#203653]"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>Settings · Change Password</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => logout()}
                 className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold text-red-300 hover:text-red-200 bg-red-950/30 hover:bg-red-950/50 rounded-xl transition-colors border border-red-900/40"
               >
@@ -256,6 +271,17 @@ export const AppLayout: React.FC<LayoutProps> = ({ currentTab, setCurrentTab, ch
             <NotificationCenter onNavigateTab={setCurrentTab} />
             <ThemeToggle />
 
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              title="Account Settings & Change Password"
+              aria-label="Open account settings"
+              className="px-2.5 py-1.5 rounded-lg border border-[#E2E6E8] dark:border-[#293B52] text-xs font-semibold text-[#203653] dark:text-[#E2E6E8] hover:bg-[#F7F6F1] dark:hover:bg-[#17283D] flex items-center gap-1.5"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-[#2C8279]" />
+              <span>Settings</span>
+            </button>
+
             <div className="h-6 w-px bg-[#E2E6E8] dark:border-[#293B52]" />
 
             <div className="flex items-center gap-2 pl-1">
@@ -276,6 +302,13 @@ export const AppLayout: React.FC<LayoutProps> = ({ currentTab, setCurrentTab, ch
       </div>
 
       <MobileBottomNav role={session.role} currentTab={currentTab} onSelectTab={setCurrentTab} />
+      {settingsOpen && (
+        <AccountSettingsModal
+          collegeId={session.collegeId || session.role}
+          fullName={session.fullName}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
     </div>
   );
 };

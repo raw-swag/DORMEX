@@ -1,6 +1,7 @@
 import { DatabaseService } from '../db/index.js';
-import { AuthActor, can } from '../auth/policy.js';
+import { AuthActor, can, canAsync } from '../auth/policy.js';
 import { AuthService } from '../auth/service.js';
+import crypto from 'crypto';
 
 export interface RegisterStudentInput {
   college_id: string;
@@ -19,20 +20,22 @@ export class StudentRegistryService {
   constructor(private db: DatabaseService) {}
 
   async registerStudent(input: RegisterStudentInput, actor: AuthActor): Promise<{ userId: string; profileId: string }> {
-    if (!can(actor, 'student.manage')) {
-      throw new Error('FORBIDDEN: Only Hostel Office or Super Admin can register students');
+    const canCreate = await canAsync(actor, 'student.create', this.db);
+    if (!canCreate) {
+      throw new Error('FORBIDDEN: Only an authorized HOSTEL_OFFICE account may register students');
     }
 
     return this.db.transaction(async (client) => {
-      const userId = `usr_${input.college_id.toLowerCase()}`;
-      const profileId = `prof_${input.college_id.toLowerCase()}`;
+      const canonicalId = input.college_id.trim().toUpperCase();
+      const userId = `usr_${canonicalId.toLowerCase()}`;
+      const profileId = `prof_${canonicalId.toLowerCase()}`;
       const authService = new AuthService(this.db);
-      const defaultPasswordHash = authService.hashPassword('password');
+      const lockedPasswordHash = authService.generateLockedSentinelHash('LOCKED_INIT_PENDING');
 
       await client.query(
-        `INSERT INTO users (id, college_id, email, full_name, phone, password_hash)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [userId, input.college_id, input.email, input.full_name, input.phone || null, defaultPasswordHash]
+        `INSERT INTO users (id, college_id, email, full_name, phone, password_hash, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, FALSE)`,
+        [userId, canonicalId, input.email.trim().toLowerCase(), input.full_name.trim(), input.phone || null, lockedPasswordHash]
       );
 
       // Assign STUDENT role
@@ -54,12 +57,13 @@ export class StudentRegistryService {
       // Create authoritative student profile
       await client.query(
         `INSERT INTO student_profiles (
-          id, user_id, college_id, full_name, admission_batch_year, academic_year, department, gender, quota_category, eligibility_status, proctor_user_id
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          id, user_id, college_id, college_ref_id, full_name, admission_batch_year, academic_year, department, gender, quota_category, eligibility_status, proctor_user_id
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         [
           profileId,
           userId,
           input.college_id,
+          actor.college_ref_id || 'col_sit_tumakuru',
           input.full_name,
           admissionBatchYear,
           input.academic_year,
@@ -93,22 +97,245 @@ export class StudentRegistryService {
   async updatePriority(
     studentProfileId: string,
     priority: number,
-    actor: AuthActor
-  ): Promise<void> {
-    if (!can(actor, 'student.edit_priority')) {
-      throw new Error('FORBIDDEN: Only authorized staff (Hostel Office or Super Admin) can assign student priority');
+    actor: AuthActor,
+    options?: { reason?: string; buildingId?: string | null }
+  ): Promise<{ previousPriority: number | null; newPriority: number; priorityStatus: 'PRIORITY_ASSIGNED' | 'PRIORITY_UPDATED' }> {
+    const canEdit = await canAsync(actor, 'student.edit_priority', this.db);
+    if (!canEdit) {
+      throw new Error('FORBIDDEN: Only an authorized HOSTEL_OFFICE account can assign or edit student priority');
     }
 
-    await this.db.query(
-      `UPDATE student_profiles SET assigned_priority = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
-      [priority, studentProfileId]
+    if (typeof priority !== 'number' || !Number.isInteger(priority) || priority < 1) {
+      throw new Error('INVALID_PRIORITY: Priority number must be a positive integer (>= 1)');
+    }
+
+    const cleanReason = (options?.reason || '').trim();
+
+    return this.db.transaction(async (client) => {
+      const spRes = await client.query(
+        `SELECT sp.*, u.college_ref_id, st.account_status, st.usn as student_usn
+         FROM student_profiles sp
+         JOIN users u ON sp.user_id = u.id
+         LEFT JOIN students st ON sp.college_id = st.usn OR sp.user_id = st.user_id
+         WHERE sp.id = $1 FOR UPDATE`,
+        [studentProfileId]
+      );
+      if (spRes.rows.length === 0) {
+        throw new Error('NOT_FOUND: Student profile not found');
+      }
+      const sp = spRes.rows[0];
+      if (sp.account_status === 'DEACTIVATED' || sp.account_status === 'SUSPENDED') {
+        throw new Error(`ACCOUNT_DEACTIVATED: Cannot assign priority to ${sp.account_status} student account`);
+      }
+
+      const prevPriority: number | null =
+        sp.assigned_priority !== null && sp.assigned_priority !== undefined
+          ? Number(sp.assigned_priority)
+          : null;
+
+      // Updating/correcting an existing priority requires an explicit reason
+      if (prevPriority !== null && prevPriority !== priority && !cleanReason) {
+        throw new Error('REASON_REQUIRED: A clear audit reason is mandatory when updating an already assigned priority number');
+      }
+
+      // Enforce cohort-scoped priority uniqueness (within institution + academic year)
+      const params: any[] = [priority, sp.academic_year, studentProfileId];
+      let tenantFilter = '';
+      if (sp.college_ref_id) {
+        params.push(sp.college_ref_id);
+        if (sp.college_ref_id === 'col_sit_tumakuru') {
+          tenantFilter = `AND (u2.college_ref_id = $${params.length} OR u2.college_ref_id IS NULL)`;
+        } else {
+          tenantFilter = `AND u2.college_ref_id = $${params.length}`;
+        }
+      }
+      const dupProfRes = await client.query(
+        `SELECT sp2.id, sp2.college_id
+         FROM student_profiles sp2
+         JOIN users u2 ON sp2.user_id = u2.id
+         WHERE sp2.assigned_priority = $1
+           AND sp2.academic_year = $2
+           AND sp2.id != $3
+           ${tenantFilter}
+         LIMIT 1`,
+        params
+      );
+      if (dupProfRes.rows.length > 0) {
+        throw new Error(
+          `PRIORITY_CONFLICT: Priority #${priority} is already assigned to ${dupProfRes.rows[0].college_id} in Academic Year ${sp.academic_year}`
+        );
+      }
+
+      const buildingId = options?.buildingId || null;
+      if (buildingId) {
+        const sypParams: any[] = [priority, sp.academic_year, buildingId, sp.college_id];
+        let sypTenantFilter = '';
+        if (sp.college_ref_id) {
+          sypParams.push(sp.college_ref_id);
+          if (sp.college_ref_id === 'col_sit_tumakuru') {
+            sypTenantFilter = `AND (st2.college_ref_id = $${sypParams.length} OR st2.college_ref_id IS NULL)`;
+          } else {
+            sypTenantFilter = `AND st2.college_ref_id = $${sypParams.length}`;
+          }
+        }
+        const dupSyp = await client.query(
+          `SELECT syp.student_usn FROM student_year_priority syp
+           LEFT JOIN students st2 ON syp.student_usn = st2.usn
+           WHERE syp.assigned_priority = $1
+             AND syp.academic_year = $2
+             AND syp.building_id = $3
+             AND syp.student_usn != $4
+             ${sypTenantFilter}
+           LIMIT 1`,
+          sypParams
+        );
+        if (dupSyp.rows.length > 0) {
+          throw new Error(
+            `PRIORITY_CONFLICT: Priority #${priority} in building ${buildingId} (Year ${sp.academic_year}) is already assigned to ${dupSyp.rows[0].student_usn}`
+          );
+        }
+      }
+
+      const effectiveReason =
+        cleanReason ||
+        (prevPriority === null
+          ? 'Initial Hostel Office priority assignment after admission verification'
+          : 'Hostel Office priority verification confirmed');
+
+      await client.query(
+        `UPDATE student_profiles
+         SET assigned_priority = $1,
+             priority_assignment_source = 'MANUAL',
+             priority_override_reason = $2,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $3`,
+        [priority, effectiveReason, studentProfileId]
+      );
+
+      // Keep student_year_priority in sync when institutional students row exists
+      if (sp.student_usn) {
+        const sypId = `syp_${String(sp.student_usn).toLowerCase()}_y${sp.academic_year}`;
+        try {
+          await client.query(
+            `INSERT INTO student_year_priority (
+              id, student_usn, academic_year, building_id, assigned_priority, priority_source, override_reason, assigned_by
+            ) VALUES ($1, $2, $3, $4, $5, 'MANUAL', $6, $7)
+            ON CONFLICT (student_usn, academic_year) DO UPDATE SET
+              assigned_priority = EXCLUDED.assigned_priority,
+              building_id = COALESCE(EXCLUDED.building_id, student_year_priority.building_id),
+              priority_source = 'MANUAL',
+              override_reason = EXCLUDED.override_reason,
+              assigned_by = EXCLUDED.assigned_by,
+              updated_at = CURRENT_TIMESTAMP`,
+            [sypId, sp.student_usn, sp.academic_year, buildingId, priority, effectiveReason, actor.id]
+          );
+        } catch {}
+      }
+
+      // Sync active waiting room entry priority if already waiting
+      await client.query(
+        `UPDATE waiting_room_entries SET priority_number = $1
+         WHERE student_id = $2 AND status IN ('WAITING', 'ADMITTED')`,
+        [priority, studentProfileId]
+      );
+
+      const actionType = prevPriority === null ? 'PRIORITY_ASSIGNED' : 'PRIORITY_UPDATED';
+      const auditId = `aud_prio_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      await client.query(
+        `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, before_state, after_state, reason)
+         VALUES ($1, $2, $3, 'STUDENT_PROFILE', $4, $5, $6, $7)`,
+        [
+          auditId,
+          actor.id,
+          actionType,
+          studentProfileId,
+          JSON.stringify({ priority: prevPriority, usn: sp.college_id, academicYear: sp.academic_year }),
+          JSON.stringify({ priority, usn: sp.college_id, academicYear: sp.academic_year }),
+          effectiveReason,
+        ]
+      );
+
+      return {
+        previousPriority: prevPriority,
+        newPriority: priority,
+        priorityStatus: prevPriority === null ? 'PRIORITY_ASSIGNED' : 'PRIORITY_UPDATED',
+      };
+    });
+  }
+
+  async getPriorityHistory(studentProfileId: string, actor: AuthActor) {
+    if (actor.role === 'STUDENT' && actor.student_profile_id !== studentProfileId) {
+      throw new Error('FORBIDDEN: Students can only view their own priority history');
+    }
+    if (actor.role !== 'STUDENT') {
+      const canView = can(actor, 'student.manage') || can(actor, 'audit.view');
+      if (!canView) {
+        throw new Error('FORBIDDEN: Insufficient permissions to view student priority history');
+      }
+    }
+
+    const spRes = await this.db.query(
+      `SELECT sp.id, sp.college_id, sp.assigned_priority, sp.priority_override_reason
+       FROM student_profiles sp WHERE sp.id = $1`,
+      [studentProfileId]
+    );
+    if (spRes.rows.length === 0) {
+      throw new Error('NOT_FOUND: Student profile not found');
+    }
+    const sp = spRes.rows[0];
+
+    const logsRes = await this.db.query(
+      `SELECT al.id, al.action, al.before_state, al.after_state, al.reason, al.created_at,
+              u.college_id as actor_identifier, r.name as actor_role
+       FROM audit_logs al
+       LEFT JOIN users u ON al.actor_id = u.id
+       LEFT JOIN user_roles ur ON u.id = ur.user_id
+       LEFT JOIN roles r ON ur.role_id = r.id
+       WHERE (al.action = 'PRIORITY_ASSIGNED' OR al.action = 'PRIORITY_UPDATED')
+         AND (al.target_id = $1 OR al.target_id = $2)
+       ORDER BY al.created_at DESC`,
+      [studentProfileId, sp.college_id]
     );
 
-    // Also update active waiting room entry priority if present
-    await this.db.query(
-      `UPDATE waiting_room_entries SET priority_number = $1 WHERE student_id = $2 AND status = 'WAITING'`,
-      [priority, studentProfileId]
-    );
+    const hasUpdated = logsRes.rows.some((r: any) => r.action === 'PRIORITY_UPDATED');
+    const priorityStatus =
+      sp.assigned_priority == null
+        ? 'PRIORITY_PENDING'
+        : hasUpdated
+        ? 'PRIORITY_UPDATED'
+        : 'PRIORITY_ASSIGNED';
+
+    const entries = logsRes.rows.map((r: any) => {
+      let oldPriority: number | null = null;
+      let newPriority: number | null = null;
+      try {
+        const before = r.before_state ? JSON.parse(r.before_state) : null;
+        oldPriority = before?.priority ?? before?.assigned_priority ?? null;
+      } catch {}
+      try {
+        const after = r.after_state ? JSON.parse(r.after_state) : null;
+        newPriority = after?.priority ?? after?.assigned_priority ?? null;
+      } catch {}
+      return {
+        id: r.id,
+        action: r.action,
+        oldPriority,
+        newPriority,
+        reason: r.reason,
+        timestamp: r.created_at,
+        actorRole: r.actor_role || 'HOSTEL_OFFICE',
+        // Expose role-level reference safely without leaking staff contact email
+        actorIdentifier: actor.role === 'STUDENT' ? 'Hostel Office' : (r.actor_identifier || 'SYSTEM'),
+      };
+    });
+
+    return {
+      studentProfileId: sp.id,
+      usn: sp.college_id,
+      assignedPriority: sp.assigned_priority ?? null,
+      priorityStatus,
+      entries,
+    };
   }
 
   async updateStudentProfile(
@@ -360,11 +587,14 @@ export class StudentRegistryService {
 
     let sql = `
       SELECT sp.*, u.email, u.phone,
+             st.account_status, st.onboarding_status, st.branch as student_branch, st.admission_year as student_admission_year,
+             st.current_semester as student_semester,
              wre.status as waiting_status, wre.priority_number as live_priority,
              a.id as allocation_id, a.seat_id as allocated_seat_id, a.status as allocation_status,
              ta.accepted_at as terms_accepted_at
       FROM student_profiles sp
       JOIN users u ON sp.user_id = u.id
+      LEFT JOIN students st ON sp.user_id = st.user_id
       LEFT JOIN waiting_room_entries wre ON sp.id = wre.student_id
       LEFT JOIN allocations a ON sp.id = a.student_id AND a.status = 'CURRENT'
       LEFT JOIN terms_acknowledgements ta ON sp.id = ta.student_id AND ta.terms_version = 1
@@ -396,10 +626,35 @@ export class StudentRegistryService {
       sql += ` AND (sp.full_name ILIKE $${params.length} OR sp.college_id ILIKE $${params.length})`;
     }
 
-    sql += ` ORDER BY COALESCE(sp.assigned_priority, 999999) ASC, sp.college_id ASC`;
+    sql += ` ORDER BY sp.college_id ASC`;
 
     const res = await this.db.query(sql, params);
-    return res.rows;
+    let updatedTargets = new Set<string>();
+    try {
+      const updRes = await this.db.query(
+        `SELECT DISTINCT target_id FROM audit_logs WHERE action = 'PRIORITY_UPDATED'`
+      );
+      updatedTargets = new Set(updRes.rows.map((r: any) => r.target_id));
+    } catch {}
+
+    const enriched = res.rows.map((row: any) => ({
+      ...row,
+      priority_status:
+        row.assigned_priority == null
+          ? 'PRIORITY_PENDING'
+          : updatedTargets.has(row.id) || updatedTargets.has(row.college_id)
+          ? 'PRIORITY_UPDATED'
+          : 'PRIORITY_ASSIGNED',
+    }));
+
+    enriched.sort((a: any, b: any) => {
+      const pa = a.assigned_priority != null ? Number(a.assigned_priority) : 999999;
+      const pb = b.assigned_priority != null ? Number(b.assigned_priority) : 999999;
+      if (pa !== pb) return pa - pb;
+      return String(a.college_id || '').localeCompare(String(b.college_id || ''));
+    });
+
+    return enriched;
   }
 
   async getProfile(studentProfileId: string, actor: AuthActor) {
@@ -430,6 +685,26 @@ export class StudentRegistryService {
       throw new Error('NOT_FOUND: Student profile not found');
     }
 
-    return res.rows[0];
+    const profile = res.rows[0];
+    let hasUpdated = false;
+    if (profile.assigned_priority != null) {
+      try {
+        const updCheck = await this.db.query(
+          `SELECT id FROM audit_logs WHERE action = 'PRIORITY_UPDATED' AND (target_id = $1 OR target_id = $2) LIMIT 1`,
+          [profile.id, profile.college_id]
+        );
+        hasUpdated = updCheck.rows.length > 0;
+      } catch {}
+    }
+
+    return {
+      ...profile,
+      priority_status:
+        profile.assigned_priority == null
+          ? 'PRIORITY_PENDING'
+          : hasUpdated
+          ? 'PRIORITY_UPDATED'
+          : 'PRIORITY_ASSIGNED',
+    };
   }
 }

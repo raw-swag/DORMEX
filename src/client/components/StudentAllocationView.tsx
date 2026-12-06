@@ -1267,7 +1267,18 @@ export const StudentAllocationView: React.FC<StudentAllocationViewProps> = ({ in
         </div>
 
         {/* Clean right status pills */}
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center flex-wrap gap-2 text-xs">
+          <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+            myProfile?.assigned_priority != null
+              ? 'bg-[#EBF3FC] dark:bg-[#0F2644] text-[#1D63B8] dark:text-[#60A5FA] border-[#B9D5F7] dark:border-[#1E3A5F]'
+              : 'bg-[#FAF4E6] dark:bg-[#2C210B] text-[#9C7A2E] dark:text-[#FBBF24] border-[#D4B779] dark:border-[#7A5B14]'
+          }`}>
+            {myProfile?.assigned_priority != null
+              ? `Priority #${myProfile.assigned_priority} · ${
+                  myProfile?.priority_status === 'PRIORITY_UPDATED' ? 'Priority Updated' : 'Priority Assigned'
+                }`
+              : 'Priority Pending'}
+          </span>
           <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
             termsStatus?.accepted
               ? 'bg-[#E7F2ED] dark:bg-[#0D2821] text-[#1E7B54] dark:text-[#84D5CA] border-[#A8D5C2] dark:border-[#1A5C47]'

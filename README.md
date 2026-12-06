@@ -43,8 +43,8 @@
 - **In-Browser Floor Plan Editor**: Visual geometry builder for hostel administrators to trace rooms, define bed markers, and bind SVG polygons directly to inventory database records.
 
 ### 🛡️ Institutional Identity & Role-Based Security
-- **Real Institutional USN Validation**: Automatic validation for regular (`1SI25<dept><num>`) and lateral-entry/polytechnic (`4SI...`) university seat numbers, automatic department resolution, and institutional email mapping.
-- **Role-Based Auth & Mandatory Admin MFA**: Students authenticate seamlessly using their USN/email and password, while all administrative and staff roles (`SUPER_ADMIN`, `CHIEF_WARDEN`, `WARDEN`, `DEPUTY_WARDEN`, `HOSTEL_OFFICE`, `PROCTOR`) are protected with mandatory second-factor authentication (TOTP or Email OTP).
+- **Real Institutional USN Validation & Hostel Office Import (Migration 065)**: Automatic validation for regular (`1SI25<dept><num>`) and lateral-entry/polytechnic (`4SI...`) university seat numbers, case-insensitive USN/email uniqueness, `@sit.ac.in` email generation, Excel/CSV dry-run manifest previews, and idempotent Hostel Office-only student onboarding with single-use Resend activation links.
+- **Role-Based Auth, Settings Password Change & Mandatory Admin MFA**: Students sign in using their canonical USN/SIT email and personal password (with self-service password change via Settings and token-based recovery), while all administrative and staff roles (`SUPER_ADMIN`, `CHIEF_WARDEN`, `WARDEN`, `DEPUTY_WARDEN`, `HOSTEL_OFFICE`, `PROCTOR`) enforce second-factor authentication (TOTP or Email OTP).
 - **Privacy-First Roommate Intent**: One-hop invite codes and mutual room interest signals allow friends to coordinate room selection without exposing individual private priority ranks.
 
 ### 🛠️ Daily Hostel Operations
@@ -84,7 +84,7 @@ DORMEX provides tailored interfaces optimized for each stakeholder:
 | :--- | :--- | :--- |
 | **Student Portal** (`/`) | Registered Students | Profile completion, fee verification status, turn queue participation, interactive bed picking, roommate groups, complaints desk, 48h room change requests. |
 | **Admin / Warden Portal** (`/`) | Wardens, Chief Wardens, Hostel Staff | Allocation cycle lifecycle management (start, pause, resume, close), dry-run cohort simulation, room change approvals, in-person allocations, complaint dispatch. |
-| **Hostel Office Portal** (`/`) | Registry & Admissions Officers | Student application review, fee reconciliation, priority recalculation, allocation readiness monitoring, and 2D floor plan editor. |
+| **Hostel Office Portal** (`/`) | Registry & Admissions Officers | Student application & XLSX import review, manual registration, fee verification, exclusive priority number assignment/updates (with mandatory audit reason), activation email tracking, allocation readiness monitoring, and 2D floor plan editor. |
 | **Executive Console** (`/executive`) | Platform Executives & Super Admins | Multi-college provisioning, tenant activation/deactivation, operator credential generation, system diagnostics, schema migration audits, and global metrics. |
 
 ---
