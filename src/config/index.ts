@@ -70,6 +70,7 @@ export const PRODUCTION_DEFAULT_ALLOWED_ORIGINS = [
 
 export const STAGING_DEFAULT_ALLOWED_ORIGINS = [
   'https://dormex-staging.vercel.app',
+  'https://dormex-pgdlbba1c-saugat-rauniyars-projects.vercel.app',
   'https://dormex-api-staging.onrender.com',
 ];
 
