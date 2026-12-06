@@ -739,7 +739,7 @@ export class InstitutionalImportService {
         const rawToken = crypto.randomBytes(32).toString('hex');
         const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
         const tokenId = `act_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-        const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000);
 
         await client.query(
           `INSERT INTO password_reset_tokens (id, user_id, token_hash, purpose, expires_at, requested_ip)
@@ -913,7 +913,7 @@ export class InstitutionalImportService {
     const rawToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
     const tokenId = `act_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000);
 
     await this.db.transaction(async (client) => {
       await client.query(

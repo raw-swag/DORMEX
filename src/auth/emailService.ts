@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import nodemailer from 'nodemailer';
 
 export interface EmailDeliveryPayload {
   to: string;
@@ -159,11 +160,11 @@ export class StandardSmtpEmailProvider implements EmailServiceProvider {
     private port: number,
     private user: string,
     private pass: string,
-    private fromAddress: string
+    private fromAddress: string,
+    private secure = false
   ) {}
 
   async sendEmail(payload: EmailDeliveryPayload): Promise<EmailDeliveryResult> {
-    // When SMTP credentials exist, standard transactional delivery applies
     if (process.env.SIMULATE_SMTP_FAILURE === 'true') {
       return {
         success: false,
@@ -172,11 +173,37 @@ export class StandardSmtpEmailProvider implements EmailServiceProvider {
       };
     }
 
-    return {
-      success: true,
-      messageId: `msg_smtp_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
-      provider: this.name,
-    };
+    try {
+      const transporter = nodemailer.createTransport({
+        host: this.host,
+        port: this.port,
+        secure: this.secure,
+        auth: {
+          user: this.user,
+          pass: this.pass,
+        },
+      });
+
+      const info = await transporter.sendMail({
+        from: this.fromAddress || this.user,
+        to: payload.to,
+        subject: payload.subject,
+        text: payload.text,
+        html: payload.html,
+      });
+
+      return {
+        success: true,
+        messageId: info.messageId || `msg_smtp_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+        provider: this.name,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'SMTP_DELIVERY_FAILED',
+        provider: this.name,
+      };
+    }
   }
 }
 
@@ -203,6 +230,24 @@ export class EmailService {
     // In test environments, use deterministic in-memory test provider to avoid external API flakiness
     if (isTestEnv) {
       this.activeProvider = new TestEmailProvider();
+      return;
+    }
+
+    const explicitProvider = (process.env.EMAIL_PROVIDER || '').trim().toLowerCase();
+    const smtpUser = process.env.SMTP_USER?.trim();
+    const smtpPass = process.env.SMTP_PASS?.trim();
+    const smtpSecure = process.env.SMTP_SECURE === 'true';
+    const smtpFrom = (process.env.SMTP_FROM_EMAIL || process.env.SMTP_FROM || smtpUser || '').trim();
+
+    if (explicitProvider === 'smtp' || (explicitProvider !== 'resend' && smtpHost && smtpUser && smtpPass)) {
+      this.activeProvider = new StandardSmtpEmailProvider(
+        smtpHost || 'smtp.gmail.com',
+        parseInt(process.env.SMTP_PORT || '587', 10),
+        smtpUser || '',
+        smtpPass || '',
+        smtpFrom || smtpUser || '',
+        smtpSecure
+      );
       return;
     }
 
@@ -306,7 +351,7 @@ export class EmailService {
     const safeName = escapeHtml(fullName || usn);
     const safeUsn = escapeHtml(usn);
     const safeUrl = escapeHtml(activationUrl);
-    const text = `Hello ${fullName || usn},\n\nYour DORMEX Hostel Residency account for Siddaganga Institute of Technology (${usn}) has been prepared by the Hostel Office.\n\nActivate your account and set your personal password using the single-use link below (expires in 24 hours):\n${activationUrl}\n\nIf you did not expect this message, contact the SIT Hostel Office.`;
+    const text = `Hello ${fullName || usn},\n\nYour DORMEX Hostel Residency account for Siddaganga Institute of Technology (${usn}) has been prepared by the Hostel Office.\n\nActivate your account and set your personal password using the single-use link below (expires in 48 hours):\n${activationUrl}\n\nIf you did not expect this message, contact the SIT Hostel Office.`;
     const html = `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #E2E6E8; border-radius: 14px; overflow: hidden; background: #ffffff;">
         <div style="background: #203653; padding: 20px 24px;">
@@ -319,7 +364,7 @@ export class EmailService {
           <p style="margin: 22px 0; text-align: center;">
             <a href="${safeUrl}" style="display:inline-block;padding:12px 24px;background:#2C8279;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">Activate Account &amp; Set Password</a>
           </p>
-          <p style="font-size: 12px; color: #627084;">This activation link expires in <strong>24 hours</strong> and can only be used once. Do not share this link with anyone.</p>
+          <p style="font-size: 12px; color: #627084;">This activation link expires in <strong>48 hours</strong> and can only be used once. Do not share this link with anyone.</p>
         </div>
       </div>
     `;
