@@ -10,7 +10,7 @@
       "destination": "https://dormex-api.onrender.com/readyz"
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ],
