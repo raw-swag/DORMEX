@@ -817,8 +817,8 @@ export async function buildApp(
       reply.setCookie('token', token, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
       });
 
       let onboardingStatus: string | undefined;
@@ -903,8 +903,8 @@ export async function buildApp(
       reply.setCookie('token', refreshedToken, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
       });
 
       return reply.send({
@@ -1028,8 +1028,8 @@ export async function buildApp(
       reply.setCookie('token', elevatedToken, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
       });
 
       return reply.send({ ...result, token: elevatedToken });
@@ -1134,8 +1134,8 @@ export async function buildApp(
       reply.setCookie('token', token, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
       });
 
       return reply.send({
@@ -1193,8 +1193,8 @@ export async function buildApp(
       reply.setCookie('token', elevatedToken, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
       });
 
       return reply.send({
@@ -1267,8 +1267,8 @@ export async function buildApp(
       reply.setCookie('token', restrictedRecoveryToken, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
         maxAge: 15 * 60, // 15 minutes
       });
 
@@ -1325,8 +1325,8 @@ export async function buildApp(
       reply.setCookie('token', restrictedToken, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
         maxAge: 15 * 60,
       });
 
@@ -2847,8 +2847,7 @@ export async function buildApp(
       const completeness = await institutionalStudentService.checkProfileCompleteness(req.params.id);
       return reply.send(completeness);
     } catch (err: any) {
-      const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
-      return reply.code(code).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -2862,8 +2861,7 @@ export async function buildApp(
       );
       return reply.send(result);
     } catch (err: any) {
-      const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
-      return reply.code(code).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
