@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveProxyTarget, rewriteSetCookieForProxy } from '../api/[...path].js';
+import { resolveProxyTarget, rewriteSetCookieForProxy } from '../api/proxy.js';
 import { resolveApiUrl } from '../src/client/api/apiUrl.js';
 
 describe('Staging Same-Origin Vercel API Proxy & Isolation', () => {
