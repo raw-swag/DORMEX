@@ -56,8 +56,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return;
   }
 
-  const reqUrl = req.url || '/api';
-  const upstreamUrl = `${targetBase}${reqUrl.startsWith('/') ? reqUrl : `/${reqUrl}`}`;
+  const rawUrl = req.url || '/api';
+  const parsedReqUrl = new URL(rawUrl, 'http://localhost');
+  const proxyPath = parsedReqUrl.searchParams.get('__proxy_path');
+  let upstreamPath: string;
+  if (proxyPath !== null) {
+    parsedReqUrl.searchParams.delete('__proxy_path');
+    const qs = parsedReqUrl.searchParams.toString();
+    upstreamPath = `/api/${proxyPath.replace(/^\/+/, '')}${qs ? `?${qs}` : ''}`;
+  } else {
+    upstreamPath = rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`;
+  }
+  const upstreamUrl = `${targetBase}${upstreamPath}`;
 
   const headers: Record<string, string> = {};
   const forwardHeaderNames = ['content-type', 'cookie', 'authorization', 'accept', 'user-agent', 'x-forwarded-for'];

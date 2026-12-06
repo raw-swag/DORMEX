@@ -3,15 +3,7 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/proxy"
-    },
-    {
-      "source": "/health",
-      "destination": "https://dormex-api.onrender.com/health"
-    },
-    {
-      "source": "/readyz",
-      "destination": "https://dormex-api.onrender.com/readyz"
+      "destination": "/api/proxy?__proxy_path=$1"
     },
     {
       "source": "/((?!api/).*)",
