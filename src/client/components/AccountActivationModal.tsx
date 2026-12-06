@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { apiFetch } from '../context/AuthContext.js';
 import { 
   UserPlus, 
@@ -25,6 +25,11 @@ export const AccountActivationModal: React.FC<AccountActivationModalProps> = ({
   onCancel,
 }) => {
   const [tokenInput, setTokenInput] = useState(initialToken);
+  useEffect(() => {
+    if (initialToken) {
+      setTokenInput(initialToken);
+    }
+  }, [initialToken]);
   const [passwordInput, setPasswordInput] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
