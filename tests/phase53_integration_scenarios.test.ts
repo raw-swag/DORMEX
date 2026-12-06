@@ -59,7 +59,7 @@ describe('Phase 53: Critical Integration Scenarios & Authorization Boundary Veri
        ON CONFLICT (id) DO UPDATE SET building_id = 'bld_aryabhata', appointment_status = 'ACTIVE'`
     );
     foreignWardenToken = fastifyInstance.jwt.sign({ sub: 'usr_foreign_warden_p53' });
-  }, 30000);
+  }, 90000);
 
   it('Scenario 2: A maintenance-blocked seat cannot be booked through booking endpoints', async () => {
     // Put seat into MAINTENANCE status

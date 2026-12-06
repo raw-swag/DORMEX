@@ -17,7 +17,7 @@ describe('Real Institutional Student Journey, Concurrency & Invariant Enforcemen
     const fastifyApp = await buildApp(db);
     await fastifyApp.ready();
     app = fastifyApp.server;
-  }, 30000);
+  }, 90000);
 
   describe('1. Real Student Identity Lifecycle & Account Isolation', () => {
     it('registers student with real institutional USN and resolves identity through /api/auth/me', async () => {

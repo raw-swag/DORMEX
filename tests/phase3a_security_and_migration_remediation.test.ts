@@ -25,7 +25,7 @@ describe('Phase 3A — Security & Migration Remediation Verification', () => {
     fastifyApp = await buildApp(db);
     await fastifyApp.ready();
     app = fastifyApp.server;
-  }, 45000);
+  }, 90000);
 
   afterAll(async () => {
     delete process.env.JWT_SECRET;

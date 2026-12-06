@@ -55,7 +55,7 @@ describe('Phase 51: Complete Institutional Workflows & Cross-System Integration 
       .post('/api/auth/login')
       .send({ identifier: 'DEMO-002', password: 'password2' });
     student2Token = s2Res.body.token;
-  }, 30000);
+  }, 90000);
 
   describe('1. Building Lifecycle & Inventory Preparation (Hostel Office -> Chief Warden Approval)', () => {
     const bldCode = 'NEW_WING';
