@@ -70,7 +70,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const upstreamUrl = `${targetBase}${upstreamPath}`;
 
   const headers: Record<string, string> = {};
-  const forwardHeaderNames = ['content-type', 'cookie', 'authorization', 'accept', 'user-agent', 'x-forwarded-for'];
+  const forwardHeaderNames = ['content-type', 'cookie', 'authorization', 'origin', 'referer', 'accept', 'user-agent', 'x-forwarded-for'];
   for (const name of forwardHeaderNames) {
     const val = req.headers[name];
     if (typeof val === 'string' && val.length > 0) {
