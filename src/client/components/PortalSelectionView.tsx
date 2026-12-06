@@ -48,7 +48,13 @@ export const PortalSelectionView: React.FC = () => {
 
   // Modals
   const [showRecoveryModal, setShowRecoveryModal] = useState<boolean>(false);
-  const [showActivationModal, setShowActivationModal] = useState<boolean>(false);
+  const [showActivationModal, setShowActivationModal] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const mode = (params.get('mode') || '').toLowerCase();
+    const path = window.location.pathname.toLowerCase();
+    return mode === 'activate' || path.startsWith('/activate');
+  });
   const [showEmergencyRecoveryModal, setShowEmergencyRecoveryModal] = useState<boolean>(false);
   const [showEnrollmentModal, setShowEnrollmentModal] = useState<boolean>(false);
   const [showLostAuthModal, setShowLostAuthModal] = useState<boolean>(false);
