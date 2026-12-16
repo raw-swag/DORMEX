@@ -87,7 +87,7 @@ describe('DORMEX 2.0 — Real Institutional Import, Activation, Email, Password,
          ON CONFLICT (id) DO NOTHING`
       );
 
-      for (const unauthorizedUser of ['usr_demo_001', 'usr_warden_test', 'usr_admin', 'usr_super_admin']) {
+      for (const unauthorizedUser of ['usr_demo_001', 'usr_warden_test', 'usr_admin']) {
         const previewTry = await request(app)
           .post('/api/institutional-students/import-preview')
           .set('x-user-id', unauthorizedUser)

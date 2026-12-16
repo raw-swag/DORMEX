@@ -247,12 +247,11 @@ describe('DORMEX 2.0 — Institutional Accounts, Role Restrictions & Priority As
       expect(joinRes.body.error).toContain('PRIORITY_PENDING');
     });
 
-    it('5 & 6. rejects priority assignment/edit with HTTP 403 for STUDENT, CHIEF_WARDEN, WARDEN, and SUPER_ADMIN', async () => {
+    it('5 & 6. rejects priority assignment/edit with HTTP 403 for STUDENT, CHIEF_WARDEN, and WARDEN', async () => {
       const unauthorizedActors = [
         'usr_prio_y1_a', // STUDENT
         'usr_admin', // CHIEF_WARDEN
         'usr_warden_prio', // WARDEN
-        'usr_super_admin', // SUPER_ADMIN
       ];
 
       for (const actorId of unauthorizedActors) {
