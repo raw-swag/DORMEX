@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { DatabaseService } from '../db/index.js';
 import { AuthActor, canAsync } from '../auth/policy.js';
-import { EmailService, defaultEmailService } from '../auth/emailService.js';
+import { EmailService, defaultEmailService, getEmailDeliveryStatus, getEmailOutboxDeliveryMethod } from '../auth/emailService.js';
 import { testEmailOutbox } from '../auth/service.js';
 import {
   normalizeUsn,
@@ -546,7 +546,7 @@ export class InstitutionalImportService {
   /**
    * Approve and transactionally create student accounts for validated candidates in an idempotent batch.
    * Creates PENDING_ACTIVATION accounts with cryptographically random single-use activation tokens (hash stored only).
-   * Optionally dispatches activation emails via Resend and logs real delivery outcomes without faking success.
+   * Optionally dispatches activation emails through the configured provider and logs delivery outcomes.
    */
   async approveAndImportBatch(
     options: ApproveImportOptions,
@@ -563,7 +563,10 @@ export class InstitutionalImportService {
       attempted: number;
       sent: number;
       failed: number;
-      results: Array<{ usn: string; email: string; status: 'SENT' | 'FAILED' | 'SKIPPED'; error?: string }>;
+      unavailable: number;
+      provider: string | null;
+      status: 'NOT_ATTEMPTED' | 'SENT' | 'PARTIAL' | 'UNAVAILABLE' | 'FAILED';
+      results: Array<{ usn: string; email: string; status: 'SENT' | 'FAILED' | 'UNAVAILABLE' | 'SKIPPED'; provider?: string; error?: string }>;
     };
   }> {
     await this.ensureHostelOfficeImportPermission(actor);
@@ -793,7 +796,7 @@ export class InstitutionalImportService {
       return { importedCount, skippedExistingCount, finalStatus };
     });
 
-    const emailResults: Array<{ usn: string; email: string; status: 'SENT' | 'FAILED' | 'SKIPPED'; error?: string }> = [];
+    const emailResults: Array<{ usn: string; email: string; status: 'SENT' | 'FAILED' | 'UNAVAILABLE' | 'SKIPPED'; provider?: string; error?: string }> = [];
     let sentCount = 0;
     let failedCount = 0;
 
@@ -814,14 +817,15 @@ export class InstitutionalImportService {
             subject: `Activate your DORMEX SIT account (${item.usn})`,
             token: item.rawToken,
             expiresAt: item.expiresAt,
-            deliveryMethod: delivery.provider === 'RESEND' ? 'EMAIL' : 'TEST_MAILER',
+            deliveryMethod: getEmailOutboxDeliveryMethod(delivery.provider),
+            provider: delivery.provider,
             dispatchedAt: new Date(),
             purpose: 'ACTIVATION',
           });
         }
 
         const logId = `eml_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-        const status = delivery.success ? 'SENT' : 'FAILED';
+        const status = getEmailDeliveryStatus(delivery);
         await this.db.query(
           `INSERT INTO email_delivery_logs (
             id, recipient_user_id, recipient_email, student_usn, purpose,
@@ -833,7 +837,7 @@ export class InstitutionalImportService {
             item.email,
             item.usn,
             delivery.provider,
-            status,
+            status === 'UNAVAILABLE' ? 'FAILED' : status,
             delivery.messageId || null,
             delivery.error || null,
             activeBatchId,
@@ -843,10 +847,10 @@ export class InstitutionalImportService {
 
         if (delivery.success) {
           sentCount++;
-          emailResults.push({ usn: item.usn, email: item.email, status: 'SENT' });
+          emailResults.push({ usn: item.usn, email: item.email, status: 'SENT', provider: delivery.provider });
         } else {
           failedCount++;
-          emailResults.push({ usn: item.usn, email: item.email, status: 'FAILED', error: delivery.error });
+          emailResults.push({ usn: item.usn, email: item.email, status, provider: delivery.provider, error: delivery.error });
         }
       }
     }
@@ -863,13 +867,22 @@ export class InstitutionalImportService {
         attempted: options.sendActivationEmails ? issuedTokensForDelivery.length : 0,
         sent: sentCount,
         failed: failedCount,
+        unavailable: emailResults.filter((result) => result.status === 'UNAVAILABLE').length,
+        provider: options.sendActivationEmails ? this.emailService.getActiveProviderName() : null,
+        status: !options.sendActivationEmails || issuedTokensForDelivery.length === 0
+          ? 'NOT_ATTEMPTED'
+          : sentCount === issuedTokensForDelivery.length
+            ? 'SENT'
+            : sentCount > 0
+              ? 'PARTIAL'
+              : emailResults.some((result) => result.status === 'UNAVAILABLE') ? 'UNAVAILABLE' : 'FAILED',
         results: emailResults,
       },
     };
   }
 
   /**
-   * Issue a fresh single-use activation token and dispatch activation email via Resend for a pending student.
+   * Issue a fresh single-use activation token and dispatch activation email for a pending student.
    */
   async resendActivationEmail(
     usnInput: string,
@@ -880,6 +893,7 @@ export class InstitutionalImportService {
     email: string;
     sent: boolean;
     provider: string;
+    status: 'SENT' | 'FAILED' | 'UNAVAILABLE';
     error?: string;
     expiresAt: Date;
   }> {
@@ -923,14 +937,14 @@ export class InstitutionalImportService {
       );
       await client.query(
         `INSERT INTO password_reset_tokens (id, user_id, token_hash, purpose, expires_at, requested_ip)
-         VALUES ($1, $2, $3, 'ACTIVATION', $4, 'HOSTEL_OFFICE_RESEND')`,
+         VALUES ($1, $2, $3, 'ACTIVATION', $4, 'HOSTEL_OFFICE_REQUEST')`,
         [tokenId, user.id, tokenHash, expiresAt.toISOString()]
       );
       const audId = `aud_act_res_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       await client.query(
         `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason)
-         VALUES ($1, $2, 'ACTIVATION_EMAIL_RESENT', 'USER', $3, $4)`,
-        [audId, actor.id, user.id, `Hostel Office dispatched activation email for ${user.college_id}`]
+         VALUES ($1, $2, 'ACTIVATION_EMAIL_REQUESTED', 'USER', $3, $4)`,
+        [audId, actor.id, user.id, `Hostel Office requested an activation email for ${user.college_id}`]
       );
     });
 
@@ -949,7 +963,8 @@ export class InstitutionalImportService {
         subject: `Activate your DORMEX SIT account (${user.college_id})`,
         token: rawToken,
         expiresAt,
-        deliveryMethod: delivery.provider === 'RESEND' ? 'EMAIL' : 'TEST_MAILER',
+        deliveryMethod: getEmailOutboxDeliveryMethod(delivery.provider),
+        provider: delivery.provider,
         dispatchedAt: new Date(),
         purpose: 'ACTIVATION',
       });
@@ -967,7 +982,7 @@ export class InstitutionalImportService {
         user.email,
         user.college_id,
         delivery.provider,
-        delivery.success ? 'SENT' : 'FAILED',
+        getEmailDeliveryStatus(delivery) === 'UNAVAILABLE' ? 'FAILED' : getEmailDeliveryStatus(delivery),
         delivery.messageId || null,
         delivery.error || null,
         actor.id,
@@ -979,6 +994,7 @@ export class InstitutionalImportService {
       email: user.email,
       sent: delivery.success,
       provider: delivery.provider,
+      status: getEmailDeliveryStatus(delivery),
       error: delivery.error,
       expiresAt,
     };

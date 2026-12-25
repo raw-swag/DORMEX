@@ -4,6 +4,7 @@ import { buildApp } from '../src/app.js';
 import { getDatabaseService, resetDatabaseInstance } from '../src/db/index.js';
 import { testEmailOutbox } from '../src/auth/service.js';
 import { seedDatabase } from '../src/db/seed.js';
+import { defaultEmailService, TestEmailProvider, type EmailServiceProvider } from '../src/auth/emailService.js';
 
 describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () => {
   let app: any;
@@ -189,6 +190,8 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
     const originalHost = process.env.HOST;
     const originalSmtpHost = process.env.SMTP_HOST;
     const originalSmtpUser = process.env.SMTP_USER;
+    const originalSmtpPass = process.env.SMTP_PASS;
+    const originalResendKey = process.env.RESEND_API_KEY;
     const originalSimulateFailure = process.env.SIMULATE_SMTP_FAILURE;
 
     const expectedNeutralMessage =
@@ -197,6 +200,7 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
     try {
       // Clear isolated test outbox
       testEmailOutbox.clear();
+      defaultEmailService.setActiveProvider(new TestEmailProvider());
       process.env.NODE_ENV = 'test';
 
       // 1. Request password reset for DEMO-001
@@ -315,7 +319,6 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
 
       // 10. Comprehensive 5-Combination Matrix (4 existence/config combos + SMTP Failure):
       // Comb 1: Existing account + SMTP missing
-      const savedResendKey = process.env.RESEND_API_KEY;
       await db.query(`DELETE FROM password_reset_tokens WHERE purpose = 'PASSWORD_RESET'`);
       await db.query(`DELETE FROM auth_rate_limits`);
       delete process.env.SMTP_HOST;
@@ -323,9 +326,13 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       delete process.env.RESEND_API_KEY;
       delete process.env.SIMULATE_SMTP_FAILURE;
       process.env.NODE_ENV = 'production';
+      defaultEmailService.setActiveProvider({
+        name: 'UNAVAILABLE',
+        sendEmail: async () => ({ success: false, error: 'EMAIL_PROVIDER_NOT_CONFIGURED', provider: 'UNAVAILABLE' }),
+      } satisfies EmailServiceProvider);
       const c1Existing = await request(app).post('/api/auth/forgot-password').send({ identifier: 'DEMO-001' });
       expect(c1Existing.status).toBe(200);
-      expect(testEmailOutbox.getLastDeliveryOutcome()).toBe('OFFICE_ASSISTANCE');
+      expect(testEmailOutbox.getLastDeliveryOutcome()).toBe('EMAIL_UNAVAILABLE');
 
       // Comb 2: Nonexistent account + SMTP missing
       const c2Nonexistent = await request(app).post('/api/auth/forgot-password').send({ identifier: 'NON_EXISTENT_999' });
@@ -344,7 +351,12 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       await db.query(`DELETE FROM password_reset_tokens WHERE purpose = 'PASSWORD_RESET'`);
       process.env.SMTP_HOST = 'smtp.institution.edu';
       process.env.SMTP_USER = 'auth-mailer@institution.edu';
+      process.env.SMTP_PASS = 'simulated-only-test-password';
       delete process.env.SIMULATE_SMTP_FAILURE;
+      defaultEmailService.setActiveProvider({
+        name: 'SMTP_GATEWAY',
+        sendEmail: async () => ({ success: true, messageId: 'msg_simulated_success', provider: 'SMTP_GATEWAY' }),
+      } satisfies EmailServiceProvider);
       const c3Existing = await request(app).post('/api/auth/forgot-password').send({ identifier: 'DEMO-001' });
       expect(testEmailOutbox.getLastDeliveryOutcome()).toBe('EMAIL_SENT');
 
@@ -360,6 +372,10 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       // Comb 5: SMTP Delivery Failure for existing account (EMAIL_FAILED)
       await db.query(`DELETE FROM password_reset_tokens WHERE purpose = 'PASSWORD_RESET'`);
       process.env.SIMULATE_SMTP_FAILURE = 'true';
+      defaultEmailService.setActiveProvider({
+        name: 'SMTP_GATEWAY',
+        sendEmail: async () => ({ success: false, error: 'SIMULATED_SMTP_FAILURE', provider: 'SMTP_GATEWAY' }),
+      } satisfies EmailServiceProvider);
       const c5Failure = await request(app).post('/api/auth/forgot-password').send({ identifier: 'DEMO-001' });
       expect(testEmailOutbox.getLastDeliveryOutcome()).toBe('EMAIL_FAILED');
       expect(c5Failure.status).toBe(200);
@@ -386,11 +402,22 @@ describe('Phase One & Four: Strict Priority Queue & Turn Enforcement Suite', () 
       } else {
         delete process.env.SMTP_USER;
       }
+      if (originalSmtpPass !== undefined) {
+        process.env.SMTP_PASS = originalSmtpPass;
+      } else {
+        delete process.env.SMTP_PASS;
+      }
+      if (originalResendKey !== undefined) {
+        process.env.RESEND_API_KEY = originalResendKey;
+      } else {
+        delete process.env.RESEND_API_KEY;
+      }
       if (originalSimulateFailure !== undefined) {
         process.env.SIMULATE_SMTP_FAILURE = originalSimulateFailure;
       } else {
         delete process.env.SIMULATE_SMTP_FAILURE;
       }
+      defaultEmailService.setActiveProvider(new TestEmailProvider());
       testEmailOutbox.clear();
     }
   });

@@ -6,6 +6,14 @@
       "destination": "/api/proxy?__proxy_path=$1"
     },
     {
+      "source": "/health",
+      "destination": "/api/proxy?__proxy_path=health"
+    },
+    {
+      "source": "/readyz",
+      "destination": "/api/proxy?__proxy_path=readyz"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

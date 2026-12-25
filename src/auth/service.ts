@@ -22,10 +22,10 @@ import {
   verifyRecoveryCode,
 } from './recoveryCodeService.js';
 import { DistributedRateLimiter } from './rateLimiter.js';
-import { EmailService, defaultEmailService } from './emailService.js';
+import { EmailService, defaultEmailService, getEmailDeliveryStatus, getEmailOutboxDeliveryMethod } from './emailService.js';
 import { getMfaPolicyForRole, isPrivilegedRole } from './policy.js';
 
-export type InternalDeliveryOutcome = 'EMAIL_SENT' | 'EMAIL_FAILED' | 'OFFICE_ASSISTANCE' | 'NO_ACCOUNT_MATCH';
+export type InternalDeliveryOutcome = 'EMAIL_SENT' | 'EMAIL_FAILED' | 'EMAIL_UNAVAILABLE' | 'OFFICE_ASSISTANCE' | 'NO_ACCOUNT_MATCH';
 
 export interface OutboxEmailMessage {
   to: string;
@@ -33,6 +33,7 @@ export interface OutboxEmailMessage {
   token: string;
   expiresAt: Date;
   deliveryMethod: 'EMAIL' | 'TEST_MAILER' | 'OFFICE_ASSISTANCE';
+  provider?: string;
   dispatchedAt: Date;
   purpose?: string;
 }
@@ -288,7 +289,7 @@ export class AuthService {
       [auditId, user.id, user.id, `Password reset token requested from IP ${ipAddress || 'unknown'}`]
     );
 
-    const emailConfigured = !!(process.env.RESEND_API_KEY || (process.env.SMTP_HOST && process.env.SMTP_USER));
+    const emailConfigured = this.emailService.getConfigurationStatus().configured;
     let internalOutcome: InternalDeliveryOutcome = 'OFFICE_ASSISTANCE';
 
     if (emailConfigured && user.email) {
@@ -301,14 +302,17 @@ export class AuthService {
           user.college_id,
           resetUrl
         );
-        internalOutcome = deliveryResult.success ? 'EMAIL_SENT' : 'EMAIL_FAILED';
+        const deliveryStatus = getEmailDeliveryStatus(deliveryResult);
+        internalOutcome = deliveryStatus === 'SENT'
+          ? 'EMAIL_SENT'
+          : deliveryStatus === 'UNAVAILABLE' ? 'EMAIL_UNAVAILABLE' : 'EMAIL_FAILED';
         await this.recordEmailDeliveryLog({
           recipientUserId: user.id,
           recipientEmail: user.email,
           studentUsn: user.college_id,
           purpose: 'PASSWORD_RESET',
           provider: deliveryResult.provider,
-          status: deliveryResult.success ? 'SENT' : 'FAILED',
+          status: deliveryStatus === 'UNAVAILABLE' ? 'FAILED' : deliveryStatus,
           providerMessageId: deliveryResult.messageId,
           errorMessage: deliveryResult.error,
           sentBy: user.id,
@@ -316,6 +320,8 @@ export class AuthService {
       } catch {
         internalOutcome = 'EMAIL_FAILED';
       }
+    } else if (!emailConfigured && user.email) {
+      internalOutcome = 'EMAIL_UNAVAILABLE';
     } else {
       internalOutcome = 'OFFICE_ASSISTANCE';
     }
@@ -328,7 +334,8 @@ export class AuthService {
         subject: 'Institutional Password Reset Token (' + user.college_id + ')',
         token: rawToken,
         expiresAt,
-        deliveryMethod: emailConfigured ? 'EMAIL' : 'TEST_MAILER',
+        deliveryMethod: getEmailOutboxDeliveryMethod(this.emailService.getActiveProviderName()),
+        provider: this.emailService.getActiveProviderName(),
         dispatchedAt: new Date(),
         purpose: 'PASSWORD_RESET',
       });
@@ -1185,7 +1192,8 @@ export class AuthService {
       subject: 'DORMEX — Your verification code',
       token: rawOtp,
       expiresAt,
-      deliveryMethod: 'EMAIL',
+      deliveryMethod: getEmailOutboxDeliveryMethod(deliveryRes.provider),
+      provider: deliveryRes.provider,
       dispatchedAt: new Date(),
       purpose: 'LOGIN_MFA_OTP',
     });
@@ -1406,7 +1414,8 @@ export class AuthService {
       subject: 'DORMEX — Your account recovery verification code',
       token: rawOtp,
       expiresAt,
-      deliveryMethod: 'EMAIL',
+      deliveryMethod: getEmailOutboxDeliveryMethod(deliveryRes.provider),
+      provider: deliveryRes.provider,
       dispatchedAt: new Date(),
       purpose: 'ACCOUNT_RECOVERY_OTP',
     });

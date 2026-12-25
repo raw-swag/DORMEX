@@ -5,7 +5,7 @@ import { DatabaseService, getDatabaseService, resetDatabaseInstance } from '../s
 import { testEmailOutbox } from '../src/auth/service.js';
 import { hashPasswordAsync } from '../src/auth/passwordUtils.js';
 import { computeTotpCode } from '../src/auth/totpService.js';
-import { ADMINISTRATIVE_ROLES } from '../src/auth/policy.js';
+import { ADMINISTRATIVE_ROLES, ROLE_PERMISSIONS } from '../src/auth/policy.js';
 
 describe('DORMEX Role-Based Authentication Policy Suite: Student Password-Only & Admin Mandatory OTP', () => {
   let app: any;
@@ -86,6 +86,27 @@ describe('DORMEX Role-Based Authentication Policy Suite: Student Password-Only &
       await app.close();
     }
     process.env.NODE_ENV = 'test';
+  });
+
+  it('grants HOSTEL_OFFICE the approved institutional operational permissions without platform authority', () => {
+    const permissions = ROLE_PERMISSIONS.HOSTEL_OFFICE;
+    const requiredOperationalPermissions = [
+      'student.manage', 'student.create', 'student.import', 'student.edit_priority', 'fee.verify', 'terms.manage',
+      'inventory.view', 'inventory.manage', 'floor_plan.edit', 'floor_plan.publish', 'cycle.view', 'cycle.manage',
+      'cycle.publish', 'roommate.manage', 'complaint.manage', 'complaint.view_private', 'room_change.review',
+      'audit.view', 'governance.view',
+    ];
+    const forbiddenPlatformPermissions = [
+      'database.admin', 'executive.access', 'delegation.manage', 'governance.manage',
+      'governance.submit_action', 'governance.review_action', 'allocation.override', 'device.manage', 'demo.access',
+    ];
+
+    for (const permission of requiredOperationalPermissions) {
+      expect(permissions).toContain(permission);
+    }
+    for (const permission of forbiddenPlatformPermissions) {
+      expect(permissions).not.toContain(permission);
+    }
   });
 
   describe('1. Student Authentication Invariants (Password-Only)', () => {

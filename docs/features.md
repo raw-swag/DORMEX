@@ -40,7 +40,7 @@
 - Priority configuration (chronological fee payment timestamp with deterministic USN tie-break)
 - Year/quota eligibility
 - Inventory eligibility
-- Waiting threshold
+- Configurable per-cycle waiting threshold enforced independently for each active pool; the configured value must fit the smallest active pool's eligible waiting-room population
 - Booking duration
 - Late-arrival policy
 - Dry-run cohort simulation (`POST /api/allocation-cycles/:id/simulate`)
@@ -50,7 +50,7 @@
 
 ## Waiting room
 - Scheduled entry
-- 45+ baseline threshold
+- Server-enforced configured threshold per active pool
 - Priority ordering
 - One active turn
 - Live status

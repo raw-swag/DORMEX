@@ -132,7 +132,7 @@ export const HostelOfficeImportPanel: React.FC<HostelOfficeImportPanelProps> = (
       }
       setStatusBanner({
         type: 'success',
-        text: `Approved batch ${data.batchId}: created ${data.importedCount} accounts, skipped ${data.skippedExistingCount} existing. Emails attempted: ${data.emailDelivery.attempted} (sent: ${data.emailDelivery.sent}, failed: ${data.emailDelivery.failed}).`,
+        text: `Approved batch ${data.batchId}: created ${data.importedCount} accounts, skipped ${data.skippedExistingCount} existing. Emails via ${data.emailDelivery.provider || 'no provider'}: attempted ${data.emailDelivery.attempted} (sent: ${data.emailDelivery.sent}, failed: ${data.emailDelivery.failed}, unavailable: ${data.emailDelivery.unavailable}).`,
       });
       setPreview(null);
       onStudentsUpdated();
@@ -180,9 +180,11 @@ export const HostelOfficeImportPanel: React.FC<HostelOfficeImportPanelProps> = (
         throw new Error(data.error || 'Failed to register student');
       }
       const deliveryNote = data.emailDelivery?.attempted
-        ? data.emailDelivery.sent
-          ? ' Activation email dispatched via Resend.'
-          : ` Warning: Activation email failed (${data.emailDelivery.error || 'delivery error'}).`
+        ? data.emailDelivery.status === 'SENT'
+          ? ` Activation email sent via ${data.emailDelivery.provider || 'configured provider'}.`
+          : data.emailDelivery.status === 'UNAVAILABLE'
+            ? ' Activation email unavailable: email provider is not configured.'
+            : ` Warning: Activation email failed via ${data.emailDelivery.provider || 'configured provider'} (${data.emailDelivery.error || 'delivery error'}).`
         : '';
       const priorityNote =
         data.assignedPriority != null
@@ -218,10 +220,12 @@ export const HostelOfficeImportPanel: React.FC<HostelOfficeImportPanelProps> = (
         throw new Error(data.error || 'Failed to resend activation email');
       }
       setStatusBanner({
-        type: data.sent ? 'success' : 'error',
-        text: data.sent
+        type: data.status === 'SENT' ? 'success' : 'error',
+        text: data.status === 'SENT'
           ? `Activation email sent to ${data.email} via ${data.provider}.`
-          : `Activation email delivery failed for ${data.email}: ${data.error || 'Unknown error'}`,
+          : data.status === 'UNAVAILABLE'
+            ? 'Activation email unavailable: the configured provider is not ready.'
+            : `Activation email delivery failed for ${data.email} via ${data.provider}: ${data.error || 'Unknown error'}`,
       });
       await loadImportHistory();
     } catch (err: any) {
@@ -409,7 +413,7 @@ export const HostelOfficeImportPanel: React.FC<HostelOfficeImportPanelProps> = (
                     onChange={(e) => setSendEmailsOnApprove(e.target.checked)}
                     className="rounded border-[#E2E6E8]"
                   />
-                  <span>Dispatch Resend account activation links automatically upon approval</span>
+                  <span>Send account activation links automatically upon approval</span>
                 </label>
 
                 <button
@@ -554,7 +558,7 @@ export const HostelOfficeImportPanel: React.FC<HostelOfficeImportPanelProps> = (
               id="manual-send-activation"
             />
             <label htmlFor="manual-send-activation">
-              Email single-use account activation link to <code>lowercase(usn)@sit.ac.in</code> via Resend
+              Email a single-use account activation link to <code>lowercase(usn)@sit.ac.in</code> using the configured email provider
             </label>
           </div>
           <div className="sm:col-span-2 flex justify-end">

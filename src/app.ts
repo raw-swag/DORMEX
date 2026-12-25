@@ -30,6 +30,7 @@ import { AuthActor, resolveAuthoritativeActor, can, canAsync } from './auth/poli
 import { ExecutiveService } from './executive/executiveService.js';
 import { DelegationService } from './executive/delegationService.js';
 import { DatabaseStudioService } from './executive/databaseStudioService.js';
+import { defaultEmailService } from './auth/emailService.js';
 
 export async function buildApp(
   db?: DatabaseService,
@@ -1554,9 +1555,10 @@ export async function buildApp(
       const actor = await extractActor(req);
       const body = (req.body || {}) as any;
       const studentResult = await institutionalStudentService.registerStudent(body, actor);
-      let emailDelivery: { attempted: boolean; sent: boolean; error?: string } = {
+      let emailDelivery: { attempted: boolean; sent: boolean; status: 'NOT_ATTEMPTED' | 'SENT' | 'FAILED' | 'UNAVAILABLE'; provider?: string; error?: string } = {
         attempted: false,
         sent: false,
+        status: 'NOT_ATTEMPTED',
       };
       if (body.sendActivationEmail === true) {
         const delivery = await institutionalImportService.resendActivationEmail(
@@ -1564,7 +1566,7 @@ export async function buildApp(
           actor,
           body.appBaseUrl
         );
-        emailDelivery = { attempted: true, sent: delivery.sent, error: delivery.error };
+        emailDelivery = { attempted: true, sent: delivery.sent, status: delivery.status, provider: delivery.provider, error: delivery.error };
       }
       return reply.code(201).send({
         ...studentResult,
@@ -1846,8 +1848,8 @@ export async function buildApp(
   app.put('/api/buildings/:id/lifecycle', async (req: any, reply) => {
     try {
       const actor = await extractActor(req);
-      if (!['SUPER_ADMIN', 'CHIEF_WARDEN'].includes(actor.role)) {
-        return reply.code(403).send({ error: 'FORBIDDEN: Only Chief Warden or Super Admin can approve/activate buildings' });
+      if (!['HOSTEL_OFFICE', 'SUPER_ADMIN', 'CHIEF_WARDEN'].includes(actor.role)) {
+        return reply.code(403).send({ error: 'FORBIDDEN: Insufficient permissions to manage building lifecycle' });
       }
 
       const { lifecycle_status, review_notes } = req.body || {};
@@ -2211,6 +2213,80 @@ export async function buildApp(
         return reply.code(403).send({ error: 'FORBIDDEN: Insufficient permissions to manage allocation cycle status' });
       }
       const { status, waitingRoomThreshold } = req.body as any;
+      const cycleRes = await database.query(
+        `SELECT id, status, config_frozen_at, waiting_room_threshold FROM allocation_cycles WHERE id = $1`,
+        [req.params.id]
+      );
+      if (cycleRes.rows.length === 0) {
+        return reply.code(404).send({ error: 'CYCLE_NOT_FOUND: Allocation cycle was not found' });
+      }
+
+      if (waitingRoomThreshold !== undefined || (status === 'READY' && cycleRes.rows[0].status === 'DRAFT')) {
+        const thresholdToValidate = waitingRoomThreshold ?? Number(cycleRes.rows[0].waiting_room_threshold);
+        if (!Number.isInteger(thresholdToValidate) || thresholdToValidate < 1) {
+          return reply.code(400).send({ error: 'INVALID_WAITING_ROOM_THRESHOLD: Must be a positive whole number' });
+        }
+        if (waitingRoomThreshold !== undefined && (cycleRes.rows[0].config_frozen_at || cycleRes.rows[0].status !== 'DRAFT')) {
+          return reply.code(409).send({ error: 'CYCLE_THRESHOLD_LOCKED: Threshold can only be changed before the allocation cycle starts' });
+        }
+
+        const latestTermsRes = await database.query(
+          `SELECT version FROM terms_documents WHERE is_published = TRUE ORDER BY version DESC LIMIT 1`
+        );
+        const requiredTermsVersion = latestTermsRes.rows[0]?.version ?? null;
+        const poolRosterRes = await database.query(
+          `SELECT p.id AS pool_id, sp.id AS student_profile_id,
+                  sp.eligibility_status, sp.profile_submitted, sp.profile_status,
+                  sp.assigned_priority, u.is_active AS user_is_active,
+                  st.usn AS institutional_student_usn, st.account_status,
+                  syp.assigned_priority AS yearwise_priority, ta.id AS terms_acknowledgement_id
+           FROM allocation_pools p
+           JOIN allocation_cycles ac ON ac.id = p.cycle_id
+           LEFT JOIN student_profiles sp
+             ON sp.academic_year = p.academic_year
+            AND sp.quota_category = p.quota_category
+            AND (sp.college_ref_id = ac.college_ref_id OR (sp.college_ref_id IS NULL AND ac.college_ref_id IS NULL))
+           LEFT JOIN users u ON u.id = sp.user_id
+           LEFT JOIN students st ON st.usn = sp.college_id OR st.user_id = sp.user_id
+           LEFT JOIN student_year_priority syp
+             ON (syp.student_usn = st.usn OR syp.student_usn = sp.college_id)
+            AND syp.academic_year = sp.academic_year
+           LEFT JOIN terms_acknowledgements ta
+             ON ta.student_id = sp.id AND ta.terms_version = $2
+           WHERE p.cycle_id = $1 AND p.is_active = TRUE
+           ORDER BY p.id`,
+          [req.params.id, requiredTermsVersion]
+        );
+        const eligibleRosterByPool = new Map<string, Set<string>>();
+        for (const row of poolRosterRes.rows as any[]) {
+          if (!eligibleRosterByPool.has(row.pool_id)) eligibleRosterByPool.set(row.pool_id, new Set<string>());
+          if (!row.student_profile_id
+            || row.eligibility_status !== 'ELIGIBLE'
+            || row.profile_submitted !== true
+            || row.profile_status === 'INCOMPLETE'
+            || row.user_is_active !== true
+            || (row.institutional_student_usn && row.account_status !== 'ACTIVE')
+            || (requiredTermsVersion !== null && !row.terms_acknowledgement_id)) continue;
+          const priority = Number(row.yearwise_priority) || Number(row.assigned_priority);
+          if (!Number.isInteger(Number(priority)) || Number(priority) < 1) continue;
+          eligibleRosterByPool.get(row.pool_id)!.add(row.student_profile_id);
+        }
+        if (eligibleRosterByPool.size === 0) {
+          return reply.code(400).send({ error: 'NO_ACTIVE_ALLOCATION_POOLS: Configure at least one active pool before setting the threshold' });
+        }
+        const smallestPoolRoster = Math.min(...[...eligibleRosterByPool.values()].map((roster) => roster.size));
+        if (thresholdToValidate > smallestPoolRoster) {
+          return reply.code(400).send({
+            error: 'WAITING_ROOM_THRESHOLD_EXCEEDS_POOL_ROSTER',
+            message: `Threshold cannot exceed the smallest active pool roster (${smallestPoolRoster}). The threshold is enforced independently for each active pool.`,
+            maximum: smallestPoolRoster,
+          });
+        }
+      }
+
+      if (!status && waitingRoomThreshold === undefined) {
+        return reply.code(400).send({ error: 'CYCLE_UPDATE_REQUIRED: Provide a status or waitingRoomThreshold' });
+      }
       if (status) {
         if (['READY', 'SIMULATING'].includes(status)) {
           // Architectural guarantee: Validate disjoint seat inventories across active pools
@@ -2247,7 +2323,11 @@ export async function buildApp(
       if (waitingRoomThreshold !== undefined) {
         await database.query(`UPDATE allocation_cycles SET waiting_room_threshold = $1 WHERE id = $2`, [waitingRoomThreshold, req.params.id]);
       }
-      return reply.send({ success: true, message: `Cycle updated to ${status} successfully` });
+      return reply.send({
+        success: true,
+        message: status ? `Cycle updated to ${status} successfully` : 'Cycle waiting-room threshold updated successfully',
+        ...(waitingRoomThreshold !== undefined ? { waitingRoomThreshold } : {}),
+      });
     } catch (err: any) {
       return reply.code(400).send({ error: err.message });
     }
@@ -3658,6 +3738,7 @@ export async function buildApp(
       const mfaKeyConfigured = Boolean(
         process.env.MFA_ENCRYPTION_KEY_V1 || process.env.MFA_ENCRYPTION_SECRET
       );
+      const emailProvider = defaultEmailService.getConfigurationStatus();
 
       return reply.send({
         success: true,
@@ -3667,7 +3748,8 @@ export async function buildApp(
           databaseSsl: serverConfig.database.isSsl,
           autoMigrate: serverConfig.database.autoMigrate,
           autoSeed: serverConfig.database.autoSeed,
-          resendConfigured: Boolean(process.env.RESEND_API_KEY && !process.env.RESEND_API_KEY.includes('your_')),
+          emailProvider: emailProvider.provider,
+          emailProviderConfigured: emailProvider.configured,
           smtpConfigured: serverConfig.smtp.isConfigured,
           mfaEncryptionConfigured: mfaKeyConfigured,
           allowedOriginsCount: serverConfig.corsAllowedOrigins.length,

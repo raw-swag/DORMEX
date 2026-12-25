@@ -181,7 +181,7 @@ describe('DORMEX 2.0 — Real Institutional Import, Activation, Email, Password,
   });
 
   describe('2. Activation Email Failure Handling, Resend & Activation Flow', () => {
-    it('records Resend email failure honestly without faking delivery and allows Hostel Office resend', async () => {
+    it('records configured-provider email failure honestly and allows Hostel Office resend', async () => {
       process.env.SIMULATE_SMTP_FAILURE = 'true';
       const failRes = await request(app)
         .post('/api/institutional-students/1SI25CS217/resend-activation')
@@ -189,6 +189,8 @@ describe('DORMEX 2.0 — Real Institutional Import, Activation, Email, Password,
         .send({ appBaseUrl: 'https://dormex-sit.vercel.app' });
       expect(failRes.status).toBe(200);
       expect(failRes.body.sent).toBe(false);
+      expect(failRes.body.status).toBe('FAILED');
+      expect(failRes.body.provider).toBe('TEST_IN_MEMORY');
       expect(failRes.body.error).toContain('SIMULATED_SMTP_DELIVERY_FAILURE');
 
       delete process.env.SIMULATE_SMTP_FAILURE;
@@ -199,6 +201,11 @@ describe('DORMEX 2.0 — Real Institutional Import, Activation, Email, Password,
       expect(historyRes.status).toBe(200);
       const failedLog = historyRes.body.emailLogs.find((l: any) => l.status === 'FAILED' && l.student_usn === '1SI25CS217');
       expect(failedLog).toBeDefined();
+      expect(failedLog.provider).toBe('TEST_IN_MEMORY');
+      const activationRequestAudit = historyRes.body.auditRecords.find((record: any) => record.action === 'ACTIVATION_EMAIL_REQUESTED');
+      expect(activationRequestAudit).toBeDefined();
+      expect(activationRequestAudit.reason).toContain('requested an activation email');
+      expect(activationRequestAudit.reason).not.toContain('dispatched activation email');
 
       // Resend succeeds when provider recovers
       const okRes = await request(app)
@@ -207,6 +214,7 @@ describe('DORMEX 2.0 — Real Institutional Import, Activation, Email, Password,
         .send({ appBaseUrl: 'https://dormex-sit.vercel.app' });
       expect(okRes.status).toBe(200);
       expect(okRes.body.sent).toBe(true);
+      expect(okRes.body.status).toBe('SENT');
 
       // Cannot log in before activating (neutral 401 without revealing existence)
       const preActLogin = await request(app)

@@ -323,9 +323,10 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemo
   // 5. SMTP configuration
   const smtpHost = env.SMTP_HOST ? env.SMTP_HOST.trim() : undefined;
   const smtpUser = env.SMTP_USER ? env.SMTP_USER.trim() : undefined;
+  const smtpPass = env.SMTP_PASS ? env.SMTP_PASS.trim() : undefined;
   const smtpPort = parseInt(env.SMTP_PORT || '587', 10);
   const smtpFrom = env.SMTP_FROM || 'DORMEX Hostel Office <hostel-office@college.edu>';
-  const smtpConfigured = !!(smtpHost && smtpUser);
+  const smtpConfigured = !!(smtpHost && smtpUser && smtpPass);
 
   // 6. Resend & Email Isolation Settings
   const resendApiKey = env.RESEND_API_KEY ? env.RESEND_API_KEY.trim() : undefined;

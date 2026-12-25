@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { DatabaseService } from '../db/index.js';
-import { EmailService, defaultEmailService } from './emailService.js';
+import { EmailService, defaultEmailService, getEmailDeliveryStatus, getEmailOutboxDeliveryMethod } from './emailService.js';
 import { testEmailOutbox } from './service.js';
 
 export interface InstitutionalAccountSpec {
@@ -21,6 +21,8 @@ export interface ReconcileAccountOutcome {
   activationRequired: boolean;
   activationEmailSent?: boolean;
   activationEmailError?: string;
+  activationEmailProvider?: string;
+  activationEmailStatus?: 'SENT' | 'FAILED' | 'UNAVAILABLE';
 }
 
 /**
@@ -238,7 +240,8 @@ export class InstitutionalAccountsService {
             subject: `Activate your DORMEX SIT account (${item.loginIdentifier})`,
             token: item.rawToken,
             expiresAt: item.expiresAt,
-            deliveryMethod: delivery.provider === 'RESEND' ? 'EMAIL' : 'TEST_MAILER',
+            deliveryMethod: getEmailOutboxDeliveryMethod(delivery.provider),
+            provider: delivery.provider,
             dispatchedAt: new Date(),
             purpose: 'ACTIVATION',
           });
@@ -256,7 +259,7 @@ export class InstitutionalAccountsService {
               item.email,
               item.loginIdentifier,
               delivery.provider,
-              delivery.success ? 'SENT' : 'FAILED',
+              getEmailDeliveryStatus(delivery) === 'UNAVAILABLE' ? 'FAILED' : getEmailDeliveryStatus(delivery),
               delivery.messageId || null,
               delivery.error || null,
               actorId,
@@ -265,6 +268,8 @@ export class InstitutionalAccountsService {
         } catch {}
 
         outcomes[item.outcomeIndex].activationEmailSent = delivery.success;
+        outcomes[item.outcomeIndex].activationEmailProvider = delivery.provider;
+        outcomes[item.outcomeIndex].activationEmailStatus = getEmailDeliveryStatus(delivery);
         if (!delivery.success) {
           outcomes[item.outcomeIndex].activationEmailError = delivery.error;
         }

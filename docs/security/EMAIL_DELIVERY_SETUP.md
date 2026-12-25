@@ -7,7 +7,7 @@
 
 ## 1. Replaceable Email Service Adapter Architecture
 
-DORMEX employs an extensible, provider-agnostic email architecture defined by the `EmailServiceProvider` interface in `src/auth/emailService.ts`:
+DORMEX employs an email provider interface in `src/auth/emailService.ts`. Set `EMAIL_PROVIDER` explicitly in hosted environments so provider choice is clear. `smtp` selects institutional SMTP; `resend` selects Resend. If omitted, a complete SMTP configuration takes precedence over Resend, then local development may use the in-memory test provider. Production and staging fail closed when no provider is configured.
 
 ```typescript
 export interface EmailServiceProvider {
@@ -38,18 +38,26 @@ The system automatically resolves the active delivery provider based on configur
 - **Supported Backends**: Campus Microsoft Exchange, Postfix, Amazon SES, Brevo, or Google Workspace SMTP Relay.
 - **Environment Configuration**:
   ```env
+  EMAIL_PROVIDER=smtp
   SMTP_HOST=smtp.sit.ac.in
   SMTP_PORT=587
   SMTP_USER=dormex-mailer@sit.ac.in
   SMTP_PASS=your_secure_smtp_password
-  EMAIL_FROM=DORMEX Notifications <dormex-mailer@sit.ac.in>
+  SMTP_SECURE=false
+  SMTP_FROM_EMAIL=DORMEX Notifications <dormex-mailer@sit.ac.in>
   ```
 
+- `SMTP_PASS` is the password variable read by the runtime. `SMTP_PASSWORD` is not supported.
+- `SMTP_FROM_EMAIL` is the preferred sender variable. `SMTP_FROM` is accepted as a compatibility fallback; `SMTP_USER` is the final fallback.
+- `SMTP_PORT` defaults to `587`; `SMTP_SECURE` defaults to `false` for STARTTLS-style submission. Set `SMTP_SECURE=true` when the SMTP service requires implicit TLS, commonly on port `465`.
+- Do not set `EMAIL_FROM` for SMTP; that variable configures the Resend sender.
+- SMTP readiness is reported only when host, user, and password are all present. Diagnostics do not expose credential values.
+
 ### C. Test & Development In-Memory Fallback
-- If neither `RESEND_API_KEY` nor `SMTP_HOST` is present (default in local development and automated CI tests):
+- Automated tests always use the deterministic in-memory provider. Local development without partial provider configuration may also use it:
   - DORMEX uses `TestEmailProvider`.
   - Dispatches are recorded into the authoritative test outbox (`testEmailOutbox`) for verification and headless test inspection.
-  - Zero mock responses or fake success returned when delivery fails.
+  - Production and staging report delivery as unavailable rather than falling back to this test provider.
 
 ---
 

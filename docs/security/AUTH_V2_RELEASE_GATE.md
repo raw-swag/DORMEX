@@ -46,7 +46,7 @@ Before promoting to production:
    npx tsx src/db/migrate.ts
    ```
 2. **Configure Staging Secrets**:
-   Provide `RESEND_API_KEY` (or institutional SMTP variables) and verified `EMAIL_FROM` in the staging environment.
+   Provide the selected provider's credentials and verified sender in staging. For SMTP, set `EMAIL_PROVIDER=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`, and `SMTP_FROM_EMAIL`.
 3. **Execute Staging Verification Runbook**:
    Complete all steps in [docs/security/AUTH_V2_STAGING_CHECKLIST.md](file:///C:/Users/admin/OneDrive/Desktop/dormex/docs/security/AUTH_V2_STAGING_CHECKLIST.md) using only authorized `@sit.ac.in` test mailboxes.
 4. **Institutional Sign-Off**:

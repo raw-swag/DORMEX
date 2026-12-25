@@ -81,7 +81,8 @@ EMAIL_FROM="DORMEX SIT Residency <auth@dormex.sit.ac.in>"
 # SMTP_PORT="587"
 # SMTP_USER="hostel-auth@sit.ac.in"
 # SMTP_PASS="<app_password>"
-# EMAIL_FROM="DORMEX SIT Residency <hostel-auth@sit.ac.in>"
+# SMTP_SECURE="false"
+# SMTP_FROM_EMAIL="DORMEX SIT Residency <hostel-auth@sit.ac.in>"
 ```
 
 ### 3.2 SIT Institutional DNS Records (SPF / DKIM / DMARC)

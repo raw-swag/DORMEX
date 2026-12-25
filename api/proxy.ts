@@ -36,6 +36,35 @@ export function rewriteSetCookieForProxy(cookieHeader: string): string {
   return cookieHeader.replace(/;\s*Domain=[^;]*/gi, '');
 }
 
+export function resolveUpstreamPath(proxyPath: string | null, query: string, fallbackPath?: string): string | null {
+  if (!proxyPath && !fallbackPath) return null;
+
+  const isFallback = proxyPath === null;
+  const cleanPath = (proxyPath ?? fallbackPath ?? '').replace(/^\/+/, '');
+  const suffix = query ? `?${query}` : '';
+  if (!isFallback && (cleanPath === 'health' || cleanPath === 'readyz')) {
+    return `/${cleanPath}${suffix}`;
+  }
+
+  if (
+    !cleanPath ||
+    (isFallback && cleanPath !== 'api' && !cleanPath.startsWith('api/')) ||
+    cleanPath.includes('\\') ||
+    cleanPath.split('/').some((segment) => {
+      try {
+        const decoded = decodeURIComponent(segment);
+        return !segment || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\');
+      } catch {
+        return true;
+      }
+    })
+  ) {
+    return null;
+  }
+
+  return isFallback ? `/${cleanPath}${suffix}` : `/api/${cleanPath}${suffix}`;
+}
+
 async function readRequestBody(req: IncomingMessage): Promise<Buffer | undefined> {
   if (req.method === 'GET' || req.method === 'HEAD') return undefined;
   const chunks: Buffer[] = [];
@@ -59,13 +88,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const rawUrl = req.url || '/api';
   const parsedReqUrl = new URL(rawUrl, 'http://localhost');
   const proxyPath = parsedReqUrl.searchParams.get('__proxy_path');
-  let upstreamPath: string;
-  if (proxyPath !== null) {
-    parsedReqUrl.searchParams.delete('__proxy_path');
-    const qs = parsedReqUrl.searchParams.toString();
-    upstreamPath = `/api/${proxyPath.replace(/^\/+/, '')}${qs ? `?${qs}` : ''}`;
-  } else {
-    upstreamPath = rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`;
+  parsedReqUrl.searchParams.delete('__proxy_path');
+  const upstreamPath = resolveUpstreamPath(proxyPath, parsedReqUrl.searchParams.toString(), parsedReqUrl.pathname);
+  if (!upstreamPath) {
+    res.statusCode = 400;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ error: 'INVALID_PROXY_PATH' }));
+    return;
   }
   const upstreamUrl = `${targetBase}${upstreamPath}`;
 

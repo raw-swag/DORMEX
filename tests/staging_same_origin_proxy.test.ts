@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveProxyTarget, rewriteSetCookieForProxy } from '../api/proxy.js';
+import { resolveProxyTarget, resolveUpstreamPath, rewriteSetCookieForProxy } from '../api/proxy.js';
 import { resolveApiUrl } from '../src/client/api/apiUrl.js';
 
 describe('Staging Same-Origin Vercel API Proxy & Isolation', () => {
@@ -46,6 +46,25 @@ describe('Staging Same-Origin Vercel API Proxy & Isolation', () => {
     expect(rewritten).toContain('HttpOnly');
     expect(rewritten).toContain('Secure');
     expect(rewritten).toContain('SameSite=None');
+  });
+
+  it.each([
+    ['health', '/health'],
+    ['readyz', '/readyz'],
+  ])('allows only the named root health probe %s through the proxy', (probe, expectedPath) => {
+    expect(resolveUpstreamPath(probe, '')).toBe(expectedPath);
+    expect(resolveUpstreamPath(probe, 'check=1')).toBe(`${expectedPath}?check=1`);
+  });
+
+  it('keeps regular routes under /api and rejects arbitrary or traversal root paths', () => {
+    expect(resolveUpstreamPath('auth/login', 'next=1')).toBe('/api/auth/login?next=1');
+    expect(resolveUpstreamPath('admin/overview', '')).toBe('/api/admin/overview');
+    expect(resolveUpstreamPath('health/details', '')).toBe('/api/health/details');
+    expect(resolveUpstreamPath(null, 'x=1', '/api/proxy')).toBe('/api/proxy?x=1');
+    expect(resolveUpstreamPath('../health', '')).toBeNull();
+    expect(resolveUpstreamPath('%2e%2e/health', '')).toBeNull();
+    expect(resolveUpstreamPath('..%2fhealth', '')).toBeNull();
+    expect(resolveUpstreamPath(null, '')).toBeNull();
   });
 
   it('resolves /api/* to same-origin relative paths in deployed staging builds', () => {

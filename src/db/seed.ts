@@ -444,8 +444,9 @@ Students who wish to request a room change must apply within the official 48-hou
      VALUES ('st_rm_aryabhata_101_B', 'rm_aryabhata_101', 'B', 'ACTIVE') ON CONFLICT (id) DO NOTHING`
   );
 
-  // 7. Pilot Allocation Cycle (BVB Block Floor 2 Pilot)
-  // Threshold configured to 30 (pilot size) with staff manual early start capability
+  if (allowDemoSeed) {
+  // 7. Development/test-only pilot allocation fixtures. Production is blocked above,
+  // regardless of SEED_DEMO_DATA, so this threshold cannot update a live cycle.
   const cycleId = 'cyc_bvb_pilot_2026';
   await db.query(
     `INSERT INTO allocation_cycles (
@@ -476,6 +477,7 @@ Students who wish to request a room change must apply within the official 48-hou
     `INSERT INTO allocation_pools (id, cycle_id, name, quota_category, academic_year)
      VALUES ('pool_yr2_general', 'cyc_fall_2026', 'Year 2 General Pool', 'GENERAL', 2) ON CONFLICT (id) DO NOTHING`
   );
+  }
 
   if (allowDemoSeed) {
   // 8. Seed Baseline Complaints in BVB Block (Public Facility & Private Room)

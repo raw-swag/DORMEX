@@ -6,7 +6,7 @@ This guide provides step-by-step instructions for deploying DORMEX to **Vercel**
 
 ## 1. Architecture Overview
 
-- **Frontend**: Hosted on **Vercel** as a static single-page application (SPA). Vercel routes `/api/*`, `/health`, and `/readyz` to the Render backend service via `vercel.json` rewrites.
+- **Frontend**: Hosted on **Vercel** as a static single-page application (SPA). Vercel routes `/api/*`, `/health`, and `/readyz` through the same-origin `api/proxy.ts` function; the proxy chooses the Render backend by Vercel environment.
 - **Backend API**: Hosted on **Render** as a Node.js Web Service running Fastify on port `$PORT`.
 - **Database**: Hosted on **Render Managed PostgreSQL** (or **Neon**).
 
@@ -47,7 +47,9 @@ This guide provides step-by-step instructions for deploying DORMEX to **Vercel**
    - `COOKIE_SECRET`: A 32+ character random secret string.
    - `JWT_SECRET`: A 32+ character random secret string.
    - `SEED_DEMO_DATA`: `false` (enforces zero test credentials in production).
-   - `CORS_ORIGIN`: Your Vercel frontend URL (e.g., `https://dormex.vercel.app`).
+   - `CORS_ALLOWED_ORIGINS`: Optional comma-separated frontend origins not already included in production defaults.
+   - `EMAIL_PROVIDER`: `smtp` for the required institutional SMTP provider.
+   - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`, `SMTP_FROM_EMAIL`: Backend SMTP configuration; use the exact names shown.
 
 ### Step 3: Bootstrap Initial Super Administrator
 After backend deployment completes, run the bootstrap script from Render's Shell or locally pointing to the external database URL:
@@ -65,35 +67,12 @@ npx tsx scripts/bootstrap-super-admin.ts
 4. Framework Preset: **Vite**.
 5. Build Command: `npm run build:client`
 6. Output Directory: `dist/client`
-7. Ensure `vercel.json` in the root points to your deployed Render URL:
-   ```json
-   {
-     "version": 2,
-     "rewrites": [
-       {
-         "source": "/api/(.*)",
-         "destination": "https://dormex-api.onrender.com/api/$1"
-       },
-       {
-         "source": "/health",
-         "destination": "https://dormex-api.onrender.com/health"
-       },
-       {
-         "source": "/readyz",
-         "destination": "https://dormex-api.onrender.com/readyz"
-       },
-       {
-         "source": "/(.*)",
-         "destination": "/index.html"
-       }
-     ]
-   }
-   ```
+7. Set `VITE_APP_ENV=production` in the Vercel production build environment. The existing proxy uses `VERCEL_ENV=production` to select the production backend; do not add backend credentials to Vercel.
 8. Click **Deploy**.
 
 ---
 
 ## 4. Verification Check
-- Visit `https://dormex.vercel.app/health` $\rightarrow$ should return `{"status":"UP"}`.
-- Visit `https://dormex.vercel.app/readyz` $\rightarrow$ should return `{"status":"READY","database":"CONNECTED"}`.
+- Visit `https://dormex-sit.vercel.app/health` $\rightarrow$ should return `{"status":"UP"}`.
+- Visit `https://dormex-sit.vercel.app/readyz` $\rightarrow$ should return `{"status":"READY","database":"CONNECTED"}`.
 - Sign in through the portal with institutional credentials.

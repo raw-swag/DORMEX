@@ -24,6 +24,60 @@ export interface EmailServiceProvider {
   sendEmail(payload: EmailDeliveryPayload): Promise<EmailDeliveryResult>;
 }
 
+export interface EmailProviderConfiguration {
+  provider: 'SMTP_GATEWAY' | 'RESEND' | 'TEST_IN_MEMORY' | 'UNAVAILABLE';
+  configured: boolean;
+}
+
+function hasConfiguredResendKey(env: NodeJS.ProcessEnv): boolean {
+  const key = env.RESEND_API_KEY?.trim();
+  return Boolean(key && !key.includes('your_') && !key.includes('mock'));
+}
+
+function hasConfiguredSmtp(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(env.SMTP_HOST?.trim() && env.SMTP_USER?.trim() && env.SMTP_PASS?.trim());
+}
+
+export function resolveEmailProviderConfiguration(env: NodeJS.ProcessEnv = process.env): EmailProviderConfiguration {
+  const isTestEnv = env.NODE_ENV === 'test' || env.VITEST === 'true';
+  if (isTestEnv) return { provider: 'TEST_IN_MEMORY', configured: true };
+
+  const explicitProvider = (env.EMAIL_PROVIDER || '').trim().toLowerCase();
+  const smtpConfigured = hasConfiguredSmtp(env);
+  const resendConfigured = hasConfiguredResendKey(env);
+  const smtpPartiallyConfigured = Boolean(env.SMTP_HOST?.trim() || env.SMTP_USER?.trim() || env.SMTP_PASS?.trim());
+
+  if (explicitProvider === 'smtp') {
+    return smtpConfigured
+      ? { provider: 'SMTP_GATEWAY', configured: true }
+      : { provider: 'UNAVAILABLE', configured: false };
+  }
+  if (explicitProvider === 'resend') {
+    return resendConfigured
+      ? { provider: 'RESEND', configured: true }
+      : { provider: 'UNAVAILABLE', configured: false };
+  }
+  if (explicitProvider) return { provider: 'UNAVAILABLE', configured: false };
+
+  if (smtpConfigured) return { provider: 'SMTP_GATEWAY', configured: true };
+  if (resendConfigured) return { provider: 'RESEND', configured: true };
+  if (smtpPartiallyConfigured) return { provider: 'UNAVAILABLE', configured: false };
+
+  const appEnv = (env.DORMEX_APP_ENV || env.NODE_ENV || '').trim().toLowerCase();
+  return appEnv === 'production' || appEnv === 'staging'
+    ? { provider: 'UNAVAILABLE', configured: false }
+    : { provider: 'TEST_IN_MEMORY', configured: true };
+}
+
+export function getEmailDeliveryStatus(result: EmailDeliveryResult): 'SENT' | 'FAILED' | 'UNAVAILABLE' {
+  if (result.success) return 'SENT';
+  return result.provider === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'FAILED';
+}
+
+export function getEmailOutboxDeliveryMethod(provider: string): 'EMAIL' | 'TEST_MAILER' {
+  return provider === 'TEST_IN_MEMORY' ? 'TEST_MAILER' : 'EMAIL';
+}
+
 /**
  * Fallback / Test Email Service Provider
  * Records emails in-memory for testing and non-production local development without credentials.
@@ -43,6 +97,18 @@ export class TestEmailProvider implements EmailServiceProvider {
     return {
       success: true,
       messageId,
+      provider: this.name,
+    };
+  }
+}
+
+class UnavailableEmailProvider implements EmailServiceProvider {
+  readonly name = 'UNAVAILABLE';
+
+  async sendEmail(): Promise<EmailDeliveryResult> {
+    return {
+      success: false,
+      error: 'EMAIL_PROVIDER_NOT_CONFIGURED',
       provider: this.name,
     };
   }
@@ -213,66 +279,50 @@ export class StandardSmtpEmailProvider implements EmailServiceProvider {
  */
 export class EmailService {
   private activeProvider: EmailServiceProvider;
+  private configurationStatus: EmailProviderConfiguration;
 
-  constructor(customProvider?: EmailServiceProvider) {
+  constructor(customProvider?: EmailServiceProvider, env: NodeJS.ProcessEnv = process.env) {
     if (customProvider) {
       this.activeProvider = customProvider;
+      this.configurationStatus = { provider: customProvider.name as EmailProviderConfiguration['provider'], configured: true };
       return;
     }
 
-    const resendApiKey = process.env.RESEND_API_KEY?.trim();
-    const smtpHost = process.env.SMTP_HOST?.trim();
-    const isProductionEnv =
-      (process.env.DORMEX_APP_ENV || process.env.NODE_ENV || '').trim().toLowerCase() === 'production' &&
-      process.env.VITEST !== 'true';
-    const isTestEnv = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
+    const selection = resolveEmailProviderConfiguration(env);
+    this.configurationStatus = selection;
+    const resendApiKey = env.RESEND_API_KEY?.trim();
+    const smtpHost = env.SMTP_HOST?.trim();
+    const smtpUser = env.SMTP_USER?.trim();
+    const smtpPass = env.SMTP_PASS?.trim();
+    const smtpSecure = env.SMTP_SECURE === 'true';
+    const smtpFrom = (env.SMTP_FROM_EMAIL || env.SMTP_FROM || smtpUser || '').trim();
 
-    // In test environments, use deterministic in-memory test provider to avoid external API flakiness
-    if (isTestEnv) {
+    if (selection.provider === 'TEST_IN_MEMORY') {
       this.activeProvider = new TestEmailProvider();
       return;
     }
-
-    const explicitProvider = (process.env.EMAIL_PROVIDER || '').trim().toLowerCase();
-    const smtpUser = process.env.SMTP_USER?.trim();
-    const smtpPass = process.env.SMTP_PASS?.trim();
-    const smtpSecure = process.env.SMTP_SECURE === 'true';
-    const smtpFrom = (process.env.SMTP_FROM_EMAIL || process.env.SMTP_FROM || smtpUser || '').trim();
-
-    if (explicitProvider === 'smtp' || (explicitProvider !== 'resend' && smtpHost && smtpUser && smtpPass)) {
+    if (selection.provider === 'SMTP_GATEWAY') {
       this.activeProvider = new StandardSmtpEmailProvider(
-        smtpHost || 'smtp.gmail.com',
-        parseInt(process.env.SMTP_PORT || '587', 10),
-        smtpUser || '',
-        smtpPass || '',
-        smtpFrom || smtpUser || '',
+        smtpHost!,
+        parseInt(env.SMTP_PORT || '587', 10),
+        smtpUser!,
+        smtpPass!,
+        smtpFrom || smtpUser!,
         smtpSecure
       );
       return;
     }
 
-    if (resendApiKey && !resendApiKey.includes('your_') && !resendApiKey.includes('mock')) {
-      const fromAddr = process.env.EMAIL_FROM || 'DORMEX SIT <onboarding@resend.dev>';
-      const isRestricted = process.env.DORMEX_APP_ENV === 'staging' || process.env.RESTRICT_EMAIL_DELIVERY === 'true';
-      const allowlist = (process.env.STAGING_EMAIL_ALLOWLIST || process.env.EMAIL_RECIPIENT_ALLOWLIST || '')
+    if (selection.provider === 'RESEND') {
+      const fromAddr = env.EMAIL_FROM || 'DORMEX SIT <onboarding@resend.dev>';
+      const isRestricted = env.DORMEX_APP_ENV === 'staging' || env.RESTRICT_EMAIL_DELIVERY === 'true';
+      const allowlist = (env.STAGING_EMAIL_ALLOWLIST || env.EMAIL_RECIPIENT_ALLOWLIST || '')
         .split(',')
         .map(e => e.trim().toLowerCase())
         .filter(Boolean);
-      this.activeProvider = new ResendEmailProvider(resendApiKey, fromAddr, allowlist, isRestricted);
-    } else if (smtpHost && process.env.SMTP_USER) {
-      const fromAddr = process.env.EMAIL_FROM || `DORMEX SIT <${process.env.SMTP_USER}>`;
-      this.activeProvider = new StandardSmtpEmailProvider(
-        smtpHost,
-        Number(process.env.SMTP_PORT) || 587,
-        process.env.SMTP_USER,
-        process.env.SMTP_PASS || '',
-        fromAddr
-      );
-    } else if (isProductionEnv) {
-      // Production MUST fail closed instead of pretending delivery succeeded via an in-memory mock
-      this.activeProvider = new ResendEmailProvider('');
+      this.activeProvider = new ResendEmailProvider(resendApiKey!, fromAddr, allowlist, isRestricted);
     } else {
-      this.activeProvider = new TestEmailProvider();
+      this.activeProvider = new UnavailableEmailProvider();
     }
   }
 
@@ -280,8 +330,16 @@ export class EmailService {
     return this.activeProvider.name;
   }
 
+  getConfigurationStatus(): EmailProviderConfiguration {
+    return { ...this.configurationStatus, provider: this.activeProvider.name as EmailProviderConfiguration['provider'] };
+  }
+
   setActiveProvider(provider: EmailServiceProvider): void {
     this.activeProvider = provider;
+    this.configurationStatus = {
+      provider: provider.name as EmailProviderConfiguration['provider'],
+      configured: provider.name !== 'UNAVAILABLE',
+    };
   }
 
   async sendVerificationOtp(toEmail: string, otpCode: string, studentName?: string): Promise<EmailDeliveryResult> {

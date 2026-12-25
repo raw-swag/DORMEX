@@ -66,7 +66,7 @@
   - [ ] Cycle ID: `cyc_bvb_pilot_2026`.
   - [ ] Academic Year: `2026-27`.
   - [ ] `turn_duration_seconds`: **120 seconds**.
-  - [ ] `waiting_room_threshold`: **20 students** (Migration 057 compliant).
+  - [ ] Set `waiting_room_threshold` to a positive whole number no greater than the smallest active pool roster. The threshold is enforced per pool; use 20 only when every active pool has at least 20 expected participants.
   - [ ] `room_change_enabled`: `TRUE` (window set to 48 hours).
 - [ ] **Broadcast Pilot Commencement Announcement**:
   - [ ] Send high-priority broadcast notice to `BVB_BLOCK` cohort: *"BVB Block Floor 2 allocation cycle opens at 10:00 AM. Please sign in and join the waiting room."*

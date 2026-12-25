@@ -57,10 +57,13 @@ These variables must be configured in Render's dashboard under **Environment**:
 | `PG_SSL_REJECT_UNAUTHORIZED`| Optional | `false` | Required for Render internal private network endpoints (`dpg-*`). |
 | `JWT_SECRET` | **Yes** | 32+ characters | Cryptographic key for session token signing. Server halts if `< 32` chars. |
 | `COOKIE_SECRET` | Optional | 32+ characters | Cookie signature protection. |
-| `CORS_ALLOWED_ORIGINS` | Optional | Comma-separated URLs | Additional production frontend domains permitted for CORS. |
+| `CORS_ALLOWED_ORIGINS` | Optional | Comma-separated URLs | Additional production frontend domains permitted for CORS; the SIT Vercel origin is included in production defaults. |
 | `INITIAL_ADMIN_EMAIL` | Optional | `admin@college.edu` | Used only for initial migration bootstrap. |
 | `INITIAL_ADMIN_PASSWORD`| Optional | `<password>` | Used only for initial migration bootstrap. |
-| `SMTP_HOST` / `SMTP_USER` | Optional | Hostname / User | Email gateway credentials for password reset tokens. |
+| `EMAIL_PROVIDER` | Hosted mail required | `smtp` or `resend` | Explicitly selects the transactional email provider. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | Required when SMTP is selected | Provider-specific | SMTP connection and authentication. Runtime reads `SMTP_PASS`, not `SMTP_PASSWORD`. |
+| `SMTP_SECURE`, `SMTP_FROM_EMAIL` | Required when SMTP is selected | TLS boolean / verified sender | `SMTP_FROM` is a compatibility fallback; `SMTP_USER` is the final sender fallback. |
+| `RESEND_API_KEY`, `EMAIL_FROM` | Required when Resend is selected | Server-only | Resend credential and verified sender. |
 
 ### B. Frontend Variables (Vercel)
 
@@ -68,7 +71,7 @@ Vercel hosts the compiled single-page application and static assets.
 
 > [!IMPORTANT]
 > **No backend secrets, database connection strings, or private keys belong in Vercel.**
-> The frontend communicates exclusively via relative paths (`/api/...`) proxied through [`vercel.json`](file:///S:/Common/projects/comm%20proj/vercel.json) to Render.
+> The frontend communicates through same-origin `/api/*`, `/health`, and `/readyz` routes proxied by `api/proxy.ts`. Production and preview backend selection remains in the proxy; no backend secret or URL is embedded in the client bundle.
 
 ---
 
@@ -123,6 +126,6 @@ To protect institutional governance invariants, the following are **strictly har
 2. Update the `DATABASE_URL` environment secret on the Render Web Service.
 3. Verify readiness probe:
    ```bash
-   curl https://dormex-api-s4qq.onrender.com/readyz
+   curl https://dormex-sit.vercel.app/readyz
    # Expected response: {"status":"READY","database":"CONNECTED"}
    ```

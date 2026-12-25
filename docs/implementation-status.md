@@ -1,9 +1,10 @@
 # DORMEX Implementation Status & Technical Decisions
 
-Last Updated: 2026-12-01
+Last Updated: 2026-12-25
 Repository Status: Active Development (Modular Monolith)
 
 ## 1. System Architecture & Stack
+- **MVP Stabilization (2026-12-25)**: Implemented accurate SMTP/Resend/test provider reporting and `SMTP_PASS` configuration, same-origin Vercel health/readiness forwarding, and pre-start allocation-cycle waiting-room threshold configuration bounded by each active pool's queue-entry-eligible roster (active accounts, eligibility, completed profile, accepted current terms, and assigned priority). Thresholds are checked again when a DRAFT cycle moves to READY. The legacy threshold-30 allocation cycle and related demo pools are created or updated only by the nonproduction demo seed. Added regression coverage for Hostel Office operational permissions without changing the role policy. Final verification passed: 86/86 test files, 767/767 tests, TypeScript typecheck, server production build, and client production build. No production configuration, data, or deployment was changed.
 - **Architecture**: Modular Monolith with transactional relational core and derived read models.
 - **Backend**: TypeScript + Fastify + Zod validation.
 - **Database Engine**: PostgreSQL relational schema with database-enforced integrity (partial unique indexes, transactional locking). Compatible with real PostgreSQL server via `DATABASE_URL` and built-in zero-dependency in-memory PostgreSQL engine (`pg-mem`) with schema parity for standalone tests and local runs.

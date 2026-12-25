@@ -15,7 +15,13 @@ This document provides the canonical specification of all configuration and secr
 | `HOST` | All | **Render** & Local | **Server-Only (Private)** | Network interface binding. Must be `0.0.0.0` in containerized environments (Render). | `0.0.0.0` |
 | `NODE_ENV` | All | **Render**, **Vercel**, Local | **System Runtime** | Defines runtime execution mode (`production`, `staging`, `development`, `test`). | `development` |
 | `DORMEX_APP_ENV` | All | **Render** (Web Service) | **Server-Only (Private)** | Application environment identifier (`production`, `staging`, `development`). Guard against demo seeders running in production. | `development` |
-| `CORS_ORIGIN` | Production | **Render** (Web Service) | **Server-Only (Private)** | Allowed Origin header for CORS. Set to your Vercel deployment URL (e.g. `https://dormex.vercel.app` or `*` during initial staging). | Localhost regex in development |
+| `CORS_ALLOWED_ORIGINS` | Optional | **Render** (Web Service) | **Server-Only (Private)** | Comma-separated extra origins. Production defaults already include `https://dormex-sit.vercel.app`; do not use `*`. | Environment-specific defaults |
+| `EMAIL_PROVIDER` | Production | **Render** (Web Service) | **Server-Only (Private)** | Explicit hosted provider selection: `smtp` or `resend`. | No hosted provider fallback |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | Production for SMTP | **Render** (Web Service) | **Server-Only (Private)** | SMTP connection and authentication. Runtime reads `SMTP_PASS`, not `SMTP_PASSWORD`. | None |
+| `SMTP_SECURE` | Production for SMTP | **Render** (Web Service) | **Server-Only (Private)** | Implicit TLS toggle; usually false with port 587, true with port 465. | `false` |
+| `SMTP_FROM_EMAIL` | Production for SMTP | **Render** (Web Service) | **Server-Only (Private)** | Preferred verified sender. `SMTP_FROM` remains a compatibility fallback, then `SMTP_USER`. | `SMTP_USER` |
+| `RESEND_API_KEY`, `EMAIL_FROM` | Production for Resend | **Render** (Web Service) | **Server-Only (Private)** | Resend credentials and verified sender. `EMAIL_FROM` configures Resend, not explicit SMTP. | None |
+| `VITE_APP_ENV` | Production & Staging | **Vercel** (Build Environment) | **Public Build Flag** | Required build-time environment identity (`production` or `staging`). Contains no secret. | None |
 | `SUPER_ADMIN_EMAIL` | Optional (CLI) | Local / Ops Admin | **Server-Only (Private)** | Used by `scripts/bootstrap-super-admin.ts` to provision initial super admin. | `superadmin@dormex.internal` |
 
 ---
@@ -29,34 +35,13 @@ In the Render Dashboard (`Dashboard -> dormex-api -> Environment`):
 3. **`COOKIE_SECRET`**: Set to a cryptographically random 64-character hex string.
 4. **`NODE_ENV`**: `production`
 5. **`DORMEX_APP_ENV`**: `production`
-6. **`PORT`**: `10000` (Render binds this port automatically).
+6. **`PORT`**: Render injects this automatically.
+7. **SMTP**: For institutional SMTP, set `EMAIL_PROVIDER=smtp` and the SMTP variables above. Never put these credentials in Vercel.
 
 ### B. Vercel (Frontend Static SPA)
 In the Vercel Project Settings (`Settings -> Environment Variables`):
 - **NO PRIVATE SECRETS SHOULD BE ADDED TO VERCEL.**
-- DORMEX uses Vercel Edge Rewrites configured in [`vercel.json`](file:///S:/Common/projects/comm%20proj/vercel.json):
-  ```json
-  {
-    "rewrites": [
-      {
-        "source": "/api/:path*",
-        "destination": "https://dormex-api-s4qq.onrender.com/api/:path*"
-      },
-      {
-        "source": "/health",
-        "destination": "https://dormex-api-s4qq.onrender.com/health"
-      },
-      {
-        "source": "/readyz",
-        "destination": "https://dormex-api-s4qq.onrender.com/readyz"
-      },
-      {
-        "source": "/(.*)",
-        "destination": "/index.html"
-      }
-    ]
-  }
-  ```
+- `VITE_APP_ENV=production` is required for the production build. `vercel.json` routes `/api/*`, `/health`, and `/readyz` through the same `/api/proxy` function; `api/proxy.ts` selects the backend by Vercel environment. Do not hardcode a backend URL in the rewrite configuration.
 - Because requests are rewritten by Vercel edge nodes:
   1. The browser talks directly to `/api/...` on the Vercel domain (same-origin).
   2. Cookies set by the backend (`HttpOnly`, `SameSite=lax`) are cleanly accepted by the browser without cross-domain third-party cookie restrictions.

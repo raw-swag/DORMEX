@@ -43,7 +43,7 @@
 - **In-Browser Floor Plan Editor**: Visual geometry builder for hostel administrators to trace rooms, define bed markers, and bind SVG polygons directly to inventory database records.
 
 ### 🛡️ Institutional Identity & Role-Based Security
-- **Real Institutional USN Validation & Hostel Office Import (Migration 065)**: Automatic validation for regular (`1SI25<dept><num>`) and lateral-entry/polytechnic (`4SI...`) university seat numbers, case-insensitive USN/email uniqueness, `@sit.ac.in` email generation, Excel/CSV dry-run manifest previews, and idempotent Hostel Office-only student onboarding with single-use Resend activation links.
+- **Real Institutional USN Validation & Hostel Office Import (Migration 065)**: Automatic validation for regular (`1SI25<dept><num>`) and lateral-entry/polytechnic (`4SI...`) university seat numbers, case-insensitive USN/email uniqueness, `@sit.ac.in` email generation, Excel/CSV dry-run manifest previews, and idempotent Hostel Office-only student onboarding with single-use activation links delivered by the configured email provider.
 - **Role-Based Auth, Settings Password Change & Mandatory Admin MFA**: Students sign in using their canonical USN/SIT email and personal password (with self-service password change via Settings and token-based recovery), while all administrative and staff roles (`SUPER_ADMIN`, `CHIEF_WARDEN`, `WARDEN`, `DEPUTY_WARDEN`, `HOSTEL_OFFICE`, `PROCTOR`) enforce second-factor authentication (TOTP or Email OTP).
 - **Privacy-First Roommate Intent**: One-hop invite codes and mutual room interest signals allow friends to coordinate room selection without exposing individual private priority ranks.
 
@@ -168,7 +168,8 @@ npx tsx scripts/generateVirtualData.ts --count 50 --seed
 ## API & Core Endpoints
 
 ### Public & Health
-- `GET /health` — Application health, uptime, and database connection status.
+- `GET /health` — Process liveness; does not require PostgreSQL.
+- `GET /readyz` — Database readiness probe.
 - `GET /api/terms/latest` — Retrieve terms of responsibility agreement.
 
 ### Authentication & Tenant Scoping
@@ -206,6 +207,10 @@ npx tsx scripts/generateVirtualData.ts --count 50 --seed
 | `JWT_SECRET` | Secret key for signing authorization tokens | `[secure-random-secret]` |
 | `COOKIE_SECRET` | Secret key for Fastify cookie parsing | `[secure-random-secret]` |
 | `RESEND_API_KEY` | Resend API key for transactional email & OTPs | `re_...` |
+| `EMAIL_PROVIDER` | Explicit hosted provider selection (`smtp` or `resend`) | `smtp` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | SMTP connection and authentication; runtime reads `SMTP_PASS` | Provider-specific |
+| `SMTP_SECURE` | SMTP implicit TLS toggle (`false` for common STARTTLS port 587) | `false` |
+| `SMTP_FROM_EMAIL` | Preferred SMTP sender; `SMTP_FROM` is a compatibility alias | Verified sender |
 | `VITE_APP_ENV` | Client environment flag during build | `production` / `staging` |
 
 ---

@@ -903,7 +903,7 @@ export class AllocationEngineService {
       this.telemetryService.broadcastCycleUpdate(affectedCycleId);
     }
 
-    // Best-effort post-commit transactional allocation confirmation email via Resend
+    // Best-effort post-commit allocation confirmation email via the configured provider
     await this.dispatchAllocationEmail(
       result.studentId,
       result.buildingName || 'Hostel',

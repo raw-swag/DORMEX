@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Corrected email provider selection and reporting so SMTP, Resend, in-memory test delivery, and unavailable configuration are identified accurately across delivery logs, API responses, and operator views. Standardized SMTP authentication on `SMTP_PASS` and added explicit SMTP sender settings.
+- Forwarded `/health` and `/readyz` through the existing Vercel proxy while preserving same-origin cookie handling and API routing.
+- Added pre-cycle waiting-room threshold configuration with roster bounds and locked-cycle protection; retained the existing allocation enforcement behavior.
+- Bounded waiting-room thresholds against the same eligibility gates used by queue entry, revalidated them before a DRAFT cycle becomes READY, and restricted legacy pilot cycle seeding (including threshold 30) to nonproduction demo/test environments.
+- Recorded activation email requests separately from confirmed delivery, and surfaced provider and unavailable status in operator workflows.
+
+### Security
+- Added regression coverage for the approved Hostel Office operational permission boundary; static role capabilities are unchanged and the building lifecycle route now includes the existing HOSTEL_OFFICE role.
+
 ### Added
 - **Institutional Staff Reconciliation, Strict Hostel-Office-Only Priority Assignment & Priority-Pending Allocation Safeguards (`src/auth/institutionalAccountsService.ts`, `src/auth/policy.ts`, `src/student/registry.ts`, `src/student/institutionalStudentService.ts`, `src/allocation/engine.ts`, `src/client/components/`)**:
   - Added idempotent institutional staff provisioning/reconciliation (`InstitutionalAccountsService`, `scripts/provision-institutional-accounts.ts`, `PUT /api/executive/staff/:id`) supporting activation-pending setup and updates to login identifier, display name, and contact email while preserving original `users.id` ownership, `audit_logs` history, and confidentiality (zero staff emails exposed in client bundles, student APIs, or logs).

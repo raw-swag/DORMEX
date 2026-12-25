@@ -100,7 +100,7 @@ describe('DORMEX Hosting, TLS & Production Environment Integrity Suite', () => {
   });
 
   describe('3. Vercel Configuration & Rewrites', () => {
-    it('vercel.json exists, parses valid JSON, and routes /api/* through /api/proxy before SPA fallback without hardcoded production rewrites', () => {
+    it('vercel.json routes API and exact health probes through /api/proxy before SPA fallback without hardcoded production rewrites', () => {
       const vercelPath = path.resolve(process.cwd(), 'vercel.json');
       expect(fs.existsSync(vercelPath)).toBe(true);
 
@@ -114,11 +114,19 @@ describe('DORMEX Hosting, TLS & Production Environment Integrity Suite', () => {
 
       const rewrites = vercelConfig.rewrites;
       const apiRewriteIdx = rewrites.findIndex((r: any) => r.source === '/api/(.*)');
+      const healthRewriteIdx = rewrites.findIndex((r: any) => r.source === '/health');
+      const readyzRewriteIdx = rewrites.findIndex((r: any) => r.source === '/readyz');
       const spaRewriteIdx = rewrites.findIndex((r: any) => r.source === '/((?!api/).*)');
 
       expect(apiRewriteIdx).toBeGreaterThanOrEqual(0);
+      expect(healthRewriteIdx).toBeGreaterThan(apiRewriteIdx);
+      expect(readyzRewriteIdx).toBeGreaterThan(healthRewriteIdx);
       expect(spaRewriteIdx).toBeGreaterThan(apiRewriteIdx);
       expect(rewrites[apiRewriteIdx].destination).toBe('/api/proxy?__proxy_path=$1');
+      expect(rewrites[healthRewriteIdx].destination).toBe('/api/proxy?__proxy_path=health');
+      expect(rewrites[readyzRewriteIdx].destination).toBe('/api/proxy?__proxy_path=readyz');
+      expect(healthRewriteIdx).toBeLessThan(spaRewriteIdx);
+      expect(readyzRewriteIdx).toBeLessThan(spaRewriteIdx);
       expect(rewrites[spaRewriteIdx].destination).toBe('/index.html');
     });
 
