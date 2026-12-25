@@ -3,18 +3,18 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "https://dormex-api.onrender.com/api/$1"
+      "destination": "/api/proxy?__proxy_path=$1"
     },
     {
       "source": "/health",
-      "destination": "https://dormex-api.onrender.com/health"
+      "destination": "/api/proxy?__proxy_path=health"
     },
     {
       "source": "/readyz",
-      "destination": "https://dormex-api.onrender.com/readyz"
+      "destination": "/api/proxy?__proxy_path=readyz"
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ],

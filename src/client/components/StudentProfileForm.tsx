@@ -219,7 +219,9 @@ export const StudentProfileForm: React.FC<StudentProfileFormProps> = ({ onProfil
             </div>
             <div className="font-semibold text-xs truncate">Fee & Accord</div>
             <div className={`text-[10px] truncate ${profile?.fee_status === 'VERIFIED' ? 'text-[#84d5ca]' : 'text-[#D4B779]'}`}>
-              {profile?.fee_status === 'VERIFIED' ? `Rank #${profile.assigned_priority}` : 'Hostel Office Review'}
+              {profile?.assigned_priority != null
+                ? `Priority #${profile.assigned_priority}`
+                : 'Priority Pending'}
             </div>
           </div>
         </div>
@@ -495,14 +497,26 @@ export const StudentProfileForm: React.FC<StudentProfileFormProps> = ({ onProfil
               </div>
             </div>
             <div>
-              <label className="text-[11px] font-semibold text-[#627084] block mb-1">Assigned Allocation Priority</label>
-              <div className="px-3 py-2 bg-white border border-[#E2E6E8] rounded text-xs font-mono font-bold text-[#203653] flex items-center justify-between">
-                <span>{profile?.assigned_priority ? `Priority Rank #${profile.assigned_priority}` : 'Pending Fee Verification'}</span>
-                {profile?.assigned_priority && (
-                  <span className="text-[10px] text-[#2C8279] font-sans font-semibold bg-[#E7F2ED] px-2 py-0.5 rounded">
-                    Authoritative
-                  </span>
-                )}
+              <label className="text-[11px] font-semibold text-[#627084] block mb-1">Assigned Allocation Priority (Read-Only)</label>
+              <div className="px-3 py-2 bg-white border border-[#E2E6E8] rounded text-xs font-mono font-bold text-[#203653] flex items-center justify-between gap-2">
+                <span>
+                  {profile?.assigned_priority != null
+                    ? `Priority #${profile.assigned_priority}`
+                    : 'Priority Pending'}
+                </span>
+                <span
+                  className={`text-[10px] font-sans font-semibold px-2 py-0.5 rounded ${
+                    profile?.assigned_priority != null
+                      ? 'text-[#2C8279] bg-[#E7F2ED]'
+                      : 'text-[#9C7A2E] bg-[#FAF4E6]'
+                  }`}
+                >
+                  {profile?.priority_status === 'PRIORITY_UPDATED'
+                    ? 'Priority Updated'
+                    : profile?.assigned_priority != null
+                    ? 'Priority Assigned'
+                    : 'Priority Pending'}
+                </span>
               </div>
             </div>
           </div>

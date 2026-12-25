@@ -142,7 +142,7 @@ describe('DORMEX Notification & Announcement System Suite', () => {
 
   it('6. Emits certified allocation results notification upon cycle publication', async () => {
     const pubRes = await request(app)
-      .put('/api/allocation-cycles/cyc_bvb_yr2_pilot/status')
+      .put('/api/allocation-cycles/cyc_bvb_pilot_2026/status')
       .set('x-user-id', 'usr_office')
       .set('x-role', 'HOSTEL_OFFICE')
       .send({ status: 'PUBLISHED' });
@@ -156,10 +156,14 @@ describe('DORMEX Notification & Announcement System Suite', () => {
 
     expect(notifs.status).toBe(200);
     const pubNotif = notifs.body.notifications.find(
-      (n: any) => n.reference_id === 'cyc_bvb_yr2_pilot' && n.category === 'ALLOTMENT'
+      (n: any) => n.reference_id === 'cyc_bvb_pilot_2026' && n.category === 'ALLOTMENT'
     );
     expect(pubNotif).toBeDefined();
     expect(pubNotif.title).toContain('Official Allocation Results Certified');
+    await db.query(
+      `UPDATE allocation_cycles SET status = 'READY', results_published_at = NULL, config_frozen_at = NULL
+       WHERE id = 'cyc_bvb_pilot_2026'`
+    );
   });
 
   it('7. Enforces strict privacy: roommate invitation notifies only the target student', async () => {
@@ -213,6 +217,20 @@ describe('DORMEX Notification & Announcement System Suite', () => {
       (n: any) => n.reference_id === groupId && n.reference_type === 'ROOMMATE_INVITE'
     );
     expect(inviterIncoming).toBeUndefined();
+
+    // Ensure active cycle and active turn for DEMO-001 before target student accepts
+    await request(app)
+      .post('/api/allocation-cycles/cyc_bvb_pilot_2026/start')
+      .set('x-user-id', 'usr_office')
+      .set('x-role', 'HOSTEL_OFFICE');
+    const joinRes = await request(app)
+      .post('/api/allocation-cycles/cyc_bvb_pilot_2026/join')
+      .set('x-user-id', 'usr_demo_001')
+      .set('x-role', 'STUDENT')
+      .send({ studentProfileId: 'prof_demo_001' });
+    if (joinRes.body?.poolId) {
+      await request(app).post(`/api/allocation-pools/${joinRes.body.poolId}/advance`);
+    }
 
     // 7d. Target student DEMO-002 responds ACCEPT
     const respRes = await request(app)

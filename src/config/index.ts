@@ -70,6 +70,7 @@ export const PRODUCTION_DEFAULT_ALLOWED_ORIGINS = [
 
 export const STAGING_DEFAULT_ALLOWED_ORIGINS = [
   'https://dormex-staging.vercel.app',
+  'https://dormex-pgdlbba1c-saugat-rauniyars-projects.vercel.app',
   'https://dormex-api-staging.onrender.com',
 ];
 
@@ -87,6 +88,15 @@ export const DEFAULT_ALLOWED_ORIGINS = [
 ];
 
 export const VALID_APP_ENVIRONMENTS: AppEnvironment[] = ['development', 'test', 'staging', 'production'];
+
+/**
+ * Normalizes a Neon compute endpoint hostname by stripping the `-pooler` suffix
+ * on `.neon.tech` hosts so pooled and direct endpoints resolve to the same identity.
+ */
+export function normalizeNeonHostname(hostname: string): string {
+  const clean = hostname.trim().toLowerCase().replace(/\.$/, '');
+  return clean.replace(/^([^.]+)-pooler\.(.+\.neon\.tech)$/, '$1.$2');
+}
 
 /**
  * Validates and loads application configuration from process.env.
@@ -126,9 +136,12 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemo
 
   // 2. Database validation
   const dbUrl = env.DATABASE_URL ? env.DATABASE_URL.trim() : undefined;
-  // In production or staging, DATABASE_URL is mandatory unless allowMemoryDb override is provided
-  if ((isProduction || isStaging) && !dbUrl && !allowMemoryDb && env.ALLOW_MEMORY_DB !== 'true') {
-    throw new Error(`FATAL_DATABASE_CONFIG: ${isProduction ? 'Production' : 'Staging'} requires an externally supplied DATABASE_URL (PostgreSQL)`);
+  // Production MUST strictly fail closed without DATABASE_URL; ALLOW_MEMORY_DB env bypass is forbidden in production.
+  if (isProduction && !dbUrl && !allowMemoryDb) {
+    throw new Error('FATAL_DATABASE_CONFIG: Production requires an externally supplied DATABASE_URL (PostgreSQL)');
+  }
+  if (isStaging && !dbUrl && !allowMemoryDb && env.ALLOW_MEMORY_DB !== 'true') {
+    throw new Error('FATAL_DATABASE_CONFIG: Staging requires an externally supplied DATABASE_URL (PostgreSQL)');
   }
 
   // Database Identity & Collision Protection:
@@ -197,7 +210,9 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemo
 
     // 2. Database host / compute endpoint check (prevents two DB instances with identical DB names from colliding)
     if (expectedDbHost) {
-      if (hostLower !== expectedDbHost && !hostLower.includes(expectedDbHost)) {
+      const normalizedActualHost = normalizeNeonHostname(hostLower);
+      const normalizedExpectedHost = normalizeNeonHostname(expectedDbHost);
+      if (normalizedActualHost !== normalizedExpectedHost) {
         throw new Error(`DATABASE_IDENTITY_MISMATCH: Connected database host '${hostLower}' does not match EXPECTED_DATABASE_HOST '${expectedDbHost}'`);
       }
     }
@@ -271,17 +286,24 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemo
   const connectionTimeoutMs = parseInt(env.PG_CONNECTION_TIMEOUT_MS || '5000', 10);
 
   // 3. Authentication & JWT validation
-  const rawJwtSecret = env.JWT_SECRET ? env.JWT_SECRET.trim() : '';
-  if ((isProduction || isStaging) && rawJwtSecret.length < 32) {
-    throw new Error(`FATAL_CONFIG_ERROR: ${isProduction ? 'Production' : 'Staging'} requires an externally supplied JWT_SECRET with at least 32 characters`);
-  }
+  const PUBLIC_DEV_JWT_FALLBACK = 'dormex-super-secure-jwt-signing-key-2026';
+  const PUBLIC_DEV_COOKIE_FALLBACK = 'dormex-cookie-fallback-secret-2026';
 
-  const effectiveJwtSecret = rawJwtSecret || 'dormex-super-secure-jwt-signing-key-2026';
+  const rawJwtSecret = env.JWT_SECRET ? env.JWT_SECRET.trim() : '';
+  if (isProduction || isStaging) {
+    if (rawJwtSecret.length < 32 || rawJwtSecret === PUBLIC_DEV_JWT_FALLBACK) {
+      throw new Error(`FATAL_CONFIG_ERROR: ${isProduction ? 'Production' : 'Staging'} requires an externally supplied JWT_SECRET with at least 32 characters (non-default)`);
+    }
+  }
+  const effectiveJwtSecret = rawJwtSecret || PUBLIC_DEV_JWT_FALLBACK;
 
   const rawCookieSecret = env.COOKIE_SECRET ? env.COOKIE_SECRET.trim() : '';
-  if ((isProduction || isStaging) && rawCookieSecret.length < 32) {
-    throw new Error(`FATAL_CONFIG_ERROR: ${isProduction ? 'Production' : 'Staging'} requires an externally supplied COOKIE_SECRET with at least 32 characters`);
+  if (isProduction || isStaging) {
+    if (rawCookieSecret.length < 32 || rawCookieSecret === PUBLIC_DEV_COOKIE_FALLBACK) {
+      throw new Error(`FATAL_CONFIG_ERROR: ${isProduction ? 'Production' : 'Staging'} requires an externally supplied COOKIE_SECRET with at least 32 characters (non-default)`);
+    }
   }
+  const effectiveCookieSecret = rawCookieSecret || PUBLIC_DEV_COOKIE_FALLBACK;
 
   // 4. CORS Allowed Origins (Production and Staging enforce isolated origins and exclude localhost)
   const configuredOrigins = env.CORS_ALLOWED_ORIGINS || env.FRONTEND_ORIGIN || '';
@@ -301,9 +323,10 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemo
   // 5. SMTP configuration
   const smtpHost = env.SMTP_HOST ? env.SMTP_HOST.trim() : undefined;
   const smtpUser = env.SMTP_USER ? env.SMTP_USER.trim() : undefined;
+  const smtpPass = env.SMTP_PASS ? env.SMTP_PASS.trim() : undefined;
   const smtpPort = parseInt(env.SMTP_PORT || '587', 10);
   const smtpFrom = env.SMTP_FROM || 'DORMEX Hostel Office <hostel-office@college.edu>';
-  const smtpConfigured = !!(smtpHost && smtpUser);
+  const smtpConfigured = !!(smtpHost && smtpUser && smtpPass);
 
   // 6. Resend & Email Isolation Settings
   const resendApiKey = env.RESEND_API_KEY ? env.RESEND_API_KEY.trim() : undefined;
@@ -343,7 +366,7 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env, allowMemo
     },
     auth: {
       jwtSecret: effectiveJwtSecret,
-      cookieSecret: env.COOKIE_SECRET ? env.COOKIE_SECRET.trim() : undefined,
+      cookieSecret: effectiveCookieSecret,
       initialAdminEmail: env.INITIAL_ADMIN_EMAIL,
       initialAdminPassword: env.INITIAL_ADMIN_PASSWORD,
       initialAdminHash: env.INITIAL_ADMIN_HASH,

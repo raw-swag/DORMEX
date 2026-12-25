@@ -831,8 +831,8 @@ export const ExecutiveCommandCentre: React.FC = () => {
                   </div>
                   <div className="p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 flex justify-between items-center">
                     <span className="text-stone-500">Email (Resend / SMTP)</span>
-                    <span className="font-semibold text-stone-700 dark:text-stone-200">
-                      {diagnostics.resendConfigured ? 'Resend' : diagnostics.smtpConfigured ? 'SMTP' : 'Not set'}
+                    <span className={`font-semibold ${diagnostics.emailProviderConfigured ? 'text-stone-700 dark:text-stone-200' : 'text-amber-600'}`}>
+                      {diagnostics.emailProviderConfigured ? diagnostics.emailProvider : 'Not configured'}
                     </span>
                   </div>
                   <div className="p-2.5 rounded-xl bg-stone-50 dark:bg-stone-800/50 flex justify-between items-center">

@@ -132,7 +132,11 @@ export const StudentApplicationAccord: React.FC<StudentApplicationAccordProps> =
               <div className="flex items-center gap-1.5">
                 <span className="text-[10px] font-bold uppercase text-[#2C8279]">Active Applicant</span>
                 <span className="px-1.5 py-0.2 rounded bg-[#203653]/10 text-[10px] text-[#203653] font-bold">
-                  BVB-F2 Turn #{profile?.assigned_priority || '14'}
+                  {profile?.assigned_priority != null
+                    ? `Priority #${profile.assigned_priority} · ${
+                        profile?.priority_status === 'PRIORITY_UPDATED' ? 'Priority Updated' : 'Priority Assigned'
+                      }`
+                    : 'Priority Pending'}
                 </span>
               </div>
               <div className="text-sm font-bold text-[#203653] truncate">{session?.fullName}</div>
@@ -278,12 +282,19 @@ export const StudentApplicationAccord: React.FC<StudentApplicationAccordProps> =
               </div>
 
               <div className="space-y-1">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-[#627084]">Provisional Priority</div>
-                <div className="flex items-baseline gap-1">
-                  <span className="text-lg font-bold text-[#203653]">#{profile?.assigned_priority || '12'}</span>
-                  <span className="text-[11px] text-[#627084]">/ 30 Cohort</span>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#627084]">Allocation Priority Status</div>
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-lg font-bold text-[#203653]">
+                    {profile?.assigned_priority != null ? `#${profile.assigned_priority}` : 'Priority Pending'}
+                  </span>
                 </div>
-                <div className="text-[11px] text-[#2C8279] font-medium">Eligible for Selection Window</div>
+                <div className="text-[11px] text-[#2C8279] font-medium">
+                  {profile?.assigned_priority != null
+                    ? profile?.priority_status === 'PRIORITY_UPDATED'
+                      ? 'Priority Updated by Hostel Office'
+                      : 'Priority Assigned by Hostel Office'
+                    : 'Awaiting Hostel Office Verification & Assignment'}
+                </div>
               </div>
             </div>
 

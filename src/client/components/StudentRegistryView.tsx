@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch, useAuth } from '../context/AuthContext.js';
+import { HostelOfficeImportPanel } from './HostelOfficeImportPanel.js';
 import { 
   Users, 
   Search, 
@@ -34,11 +35,12 @@ export const StudentRegistryView: React.FC = () => {
   const [branchFilter, setBranchFilter] = useState('');
   const [yearFilter, setYearFilter] = useState('');
   const [feeAuditFilter, setFeeAuditFilter] = useState('');
+  const [priorityFilter, setPriorityFilter] = useState<'' | 'PENDING' | 'ASSIGNED' | 'UPDATED'>('');
   const [sortHierarchy, setSortHierarchy] = useState('PRIORITY');
   
   // Active Dossier Record
   const [selectedStudent, setSelectedStudent] = useState<any | null>(null);
-  const [dossierTab, setDossierTab] = useState<'fee' | 'profile' | 'guardian' | 'proctor' | 'audit'>('fee');
+  const [dossierTab, setDossierTab] = useState<'fee' | 'priority' | 'profile' | 'guardian' | 'proctor' | 'audit'>('fee');
 
   // Verification Checklist States for selected student
   const [bankRefReconciled, setBankRefReconciled] = useState(true);
@@ -49,10 +51,15 @@ export const StudentRegistryView: React.FC = () => {
   const [editingStudent, setEditingStudent] = useState<any | null>(null);
   const [editPriority, setEditPriority] = useState<number>(1);
   const [editEligibility, setEditEligibility] = useState<string>('ELIGIBLE');
+  const [priorityInput, setPriorityInput] = useState<string>('');
+  const [priorityReason, setPriorityReason] = useState<string>('');
+  const [prioritySubmitting, setPrioritySubmitting] = useState(false);
+  const [priorityHistory, setPriorityHistory] = useState<any[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const isStaff = session?.role ? ['WARDEN', 'CHIEF_WARDEN', 'HOSTEL_OFFICE', 'SUPER_ADMIN'].includes(session.role) : false;
-  const canEditPriority = session?.role ? ['HOSTEL_OFFICE', 'SUPER_ADMIN'].includes(session.role) : false;
+  const canEditPriority = session?.role === 'HOSTEL_OFFICE';
 
   const fetchStudents = async () => {
     // Defense-in-depth: Never query student registry if unauthenticated or student role
@@ -89,9 +96,17 @@ export const StudentRegistryView: React.FC = () => {
       }
 
       const data = await res.json();
-      setStudents(Array.isArray(data) ? data : []);
-      if (Array.isArray(data) && data.length > 0 && !selectedStudent) {
-        setSelectedStudent(data[0]);
+      const rows = Array.isArray(data) ? data : [];
+      setStudents(rows);
+      if (rows.length > 0) {
+        if (!selectedStudent) {
+          setSelectedStudent(rows[0]);
+        } else {
+          const refreshed = rows.find((r: any) => r.id === selectedStudent.id);
+          if (refreshed) {
+            setSelectedStudent(refreshed);
+          }
+        }
       }
     } catch (e: any) {
       console.error(e);
@@ -109,12 +124,77 @@ export const StudentRegistryView: React.FC = () => {
     fetchStudents();
   }, [search, quotaFilter]);
 
+  const fetchPriorityHistory = async (studentProfileId: string) => {
+    if (!studentProfileId || !session || session.role === 'STUDENT') return;
+    setHistoryLoading(true);
+    try {
+      const res = await apiFetch(`/api/students/${studentProfileId}/priority-history`);
+      if (res.ok) {
+        const data = await res.json();
+        setPriorityHistory(Array.isArray(data?.entries) ? data.entries : []);
+      } else {
+        setPriorityHistory([]);
+      }
+    } catch {
+      setPriorityHistory([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
   const handleStartEdit = (stu: any) => {
     setSelectedStudent(stu);
     setEditingStudent(stu);
-    setEditPriority(stu.assigned_priority ?? stu.live_priority ?? 1);
+    setEditPriority(stu.assigned_priority ?? stu.live_priority ?? 0);
+    setPriorityInput(stu.assigned_priority != null ? String(stu.assigned_priority) : '');
+    setPriorityReason('');
     setEditEligibility(stu.eligibility_status);
     setActionMsg(null);
+  };
+
+  const handleAssignOrUpdatePriority = async (e: React.FormEvent, targetStudent: any) => {
+    e.preventDefault();
+    if (!targetStudent || !canEditPriority) return;
+    setActionMsg(null);
+    const trimmed = priorityInput.trim();
+    const numeric = Number(trimmed);
+    if (!trimmed || !Number.isInteger(numeric) || numeric < 1) {
+      setActionMsg({ type: 'error', text: 'Priority number must be a positive integer (1 or greater).' });
+      return;
+    }
+
+    const isUpdate = targetStudent.assigned_priority !== null && targetStudent.assigned_priority !== undefined;
+    if (isUpdate && !priorityReason.trim()) {
+      setActionMsg({ type: 'error', text: 'A written reason is mandatory when updating an already-assigned priority number.' });
+      return;
+    }
+
+    setPrioritySubmitting(true);
+    try {
+      const res = await apiFetch(`/api/students/${targetStudent.id}/priority`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          priority: numeric,
+          reason: priorityReason.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to update priority');
+      }
+      setActionMsg({
+        type: 'success',
+        text: data.message || `Priority #${numeric} saved for ${targetStudent.full_name} (${targetStudent.college_id}).`,
+      });
+      setPriorityReason('');
+      await fetchStudents();
+      await fetchPriorityHistory(targetStudent.id);
+    } catch (err: any) {
+      setActionMsg({ type: 'error', text: err.message || 'Priority update failed' });
+    } finally {
+      setPrioritySubmitting(false);
+    }
   };
 
   const handleVerifyFee = async (stuId: string, status: 'VERIFIED' | 'REJECTED') => {
@@ -211,10 +291,68 @@ export const StudentRegistryView: React.FC = () => {
       if (feeAuditFilter === 'PENDING' && stu.fee_status === 'VERIFIED') return false;
       if (feeAuditFilter === 'FLAGGED' && stu.fee_status !== 'REJECTED') return false;
     }
+    if (priorityFilter) {
+      const status = stu.priority_status || (stu.assigned_priority != null ? 'PRIORITY_ASSIGNED' : 'PRIORITY_PENDING');
+      if (priorityFilter === 'PENDING' && status !== 'PRIORITY_PENDING') return false;
+      if (priorityFilter === 'ASSIGNED' && status !== 'PRIORITY_ASSIGNED') return false;
+      if (priorityFilter === 'UPDATED' && status !== 'PRIORITY_UPDATED') return false;
+    }
     return true;
   });
 
-  const activeDossier = selectedStudent || (displayedStudents.length > 0 ? displayedStudents[0] : null);
+  const sortedDisplayedStudents = [...displayedStudents].sort((a, b) => {
+    if (sortHierarchy === 'USN') {
+      return String(a.college_id || '').localeCompare(String(b.college_id || ''));
+    }
+    if (sortHierarchy === 'NAME') {
+      return String(a.full_name || '').localeCompare(String(b.full_name || ''));
+    }
+    const pa = a.assigned_priority != null ? Number(a.assigned_priority) : Number.MAX_SAFE_INTEGER;
+    const pb = b.assigned_priority != null ? Number(b.assigned_priority) : Number.MAX_SAFE_INTEGER;
+    if (pa !== pb) return pa - pb;
+    return String(a.college_id || '').localeCompare(String(b.college_id || ''));
+  });
+
+  const activeDossier = selectedStudent || (sortedDisplayedStudents.length > 0 ? sortedDisplayedStudents[0] : null);
+
+  useEffect(() => {
+    if (activeDossier?.id) {
+      setPriorityInput(activeDossier.assigned_priority != null ? String(activeDossier.assigned_priority) : '');
+      setPriorityReason('');
+      fetchPriorityHistory(activeDossier.id);
+    } else {
+      setPriorityHistory([]);
+    }
+  }, [activeDossier?.id]);
+
+  const getPriorityBadgeMeta = (stu: any) => {
+    const status = stu?.priority_status || (stu?.assigned_priority != null ? 'PRIORITY_ASSIGNED' : 'PRIORITY_PENDING');
+    if (stu?.assigned_priority == null || status === 'PRIORITY_PENDING') {
+      return {
+        status: 'PRIORITY_PENDING',
+        label: 'Priority Pending',
+        shortText: 'Pending',
+        chipClass: 'bg-[#FAF4E6] text-[#9C7A2E] border-[#E8DFC9]',
+        boxClass: 'bg-[#FAF4E6] text-[#9C7A2E] border-[#E8DFC9]',
+      };
+    }
+    if (status === 'PRIORITY_UPDATED') {
+      return {
+        status: 'PRIORITY_UPDATED',
+        label: 'Priority Updated',
+        shortText: `#${String(stu.assigned_priority).padStart(2, '0')}`,
+        chipClass: 'bg-[#EBF3FC] text-[#1D63B8] border-[#B9D5F7]',
+        boxClass: 'bg-[#1D63B8] text-white border-[#1D63B8]',
+      };
+    }
+    return {
+      status: 'PRIORITY_ASSIGNED',
+      label: 'Priority Assigned',
+      shortText: `#${String(stu.assigned_priority).padStart(2, '0')}`,
+      chipClass: 'bg-[#E7F2ED] text-[#1E7B54] border-[#A8D5C2]',
+      boxClass: 'bg-[#07203C] dark:bg-[#05101C] text-white border-[#07203C] dark:border-[#293B52]',
+    };
+  };
 
   return (
     <div className="w-full min-h-screen bg-[#F6FAFC] pb-16">
@@ -238,7 +376,7 @@ export const StudentRegistryView: React.FC = () => {
                 Hostel Office Student Registry & Verification Desk
               </h1>
               <p className="text-xs text-[#44474D] max-w-3xl mt-0.5">
-                BVB Block Floor 2 Pilot · 30 Synthetic Student Applications · Verification & Order of Priority Management
+                SIT Tumakuru Institutional Hostel Registry · Fee Verification &amp; Hostel Office Priority Assignment Desk
               </p>
             </div>
 
@@ -279,13 +417,18 @@ export const StudentRegistryView: React.FC = () => {
             </div>
           </div>
 
+          {/* Hostel Office-Only Student Import, Manual Registration & Activation Delivery Panel */}
+          {session?.role === 'HOSTEL_OFFICE' && (
+            <HostelOfficeImportPanel onStudentsUpdated={fetchStudents} />
+          )}
+
           {/* Quick Operational Metrics Ticker (4 Cards) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 pt-1">
             <div className="p-3.5 bg-white rounded-xl border border-[#DFE3E5] shadow-xs flex items-center justify-between">
               <div>
                 <div className="text-[10px] uppercase font-bold tracking-wider text-[#44474D]">Total Applications</div>
                 <div className="text-xl font-bold text-[#181C1E] tracking-tight">{totalApps} Records</div>
-                <div className="text-[11px] text-[#74777E]">BVB Block Floor 2 Cohort</div>
+                <div className="text-[11px] text-[#74777E]">Institutional Registry</div>
               </div>
               <div className="w-10 h-10 rounded bg-[#F0F4F6] flex items-center justify-center text-[#07203C]">
                 <Users className="w-5 h-5" />
@@ -295,7 +438,7 @@ export const StudentRegistryView: React.FC = () => {
             <div className="p-3.5 bg-white rounded-xl border border-[#DFE3E5] shadow-xs flex items-center justify-between">
               <div>
                 <div className="text-[10px] uppercase font-bold tracking-wider text-[#016A62]">Fee Verified</div>
-                <div className="text-xl font-bold text-[#016A62] tracking-tight">{feeVerifiedCount || 24} Students</div>
+                <div className="text-xl font-bold text-[#016A62] tracking-tight">{feeVerifiedCount} Students</div>
                 <div className="text-[11px] text-[#74777E]">Queued for Bed Turn Selection</div>
               </div>
               <div className="w-10 h-10 rounded bg-[#9DEFE3]/40 flex items-center justify-center text-[#016A62]">
@@ -306,7 +449,7 @@ export const StudentRegistryView: React.FC = () => {
             <div className="p-3.5 bg-white rounded-xl border border-[#DFE3E5] shadow-xs flex items-center justify-between">
               <div>
                 <div className="text-[10px] uppercase font-bold tracking-wider text-[#584411]">Receipts Pending Audit</div>
-                <div className="text-xl font-bold text-[#453201] tracking-tight">{pendingAuditCount || 4} Records</div>
+                <div className="text-xl font-bold text-[#453201] tracking-tight">{pendingAuditCount} Records</div>
                 <div className="text-[11px] text-[#74777E]">Bank reconciliation in progress</div>
               </div>
               <div className="w-10 h-10 rounded bg-[#FEDF9D]/50 flex items-center justify-center text-[#453201]">
@@ -317,7 +460,7 @@ export const StudentRegistryView: React.FC = () => {
             <div className="p-3.5 bg-white rounded-xl border border-[#DFE3E5] shadow-xs flex items-center justify-between">
               <div>
                 <div className="text-[10px] uppercase font-bold tracking-wider text-[#BA1A1A]">Corrections Required</div>
-                <div className="text-xl font-bold text-[#BA1A1A] tracking-tight">{flaggedCount || 2} Flagged</div>
+                <div className="text-xl font-bold text-[#BA1A1A] tracking-tight">{flaggedCount} Flagged</div>
                 <div className="text-[11px] text-[#74777E]">Receipt unclear / mismatch</div>
               </div>
               <div className="w-10 h-10 rounded bg-[#FFDAD6] flex items-center justify-center text-[#BA1A1A]">
@@ -379,7 +522,7 @@ export const StudentRegistryView: React.FC = () => {
               </div>
 
               {/* Filter Dropdown Bar */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1 text-xs">
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-2 pt-1 text-xs">
                 <div>
                   <label className="text-[10px] font-bold text-[#44474D] uppercase tracking-wider block mb-1">Academic Year</label>
                   <select
@@ -387,10 +530,11 @@ export const StudentRegistryView: React.FC = () => {
                     onChange={(e) => setYearFilter(e.target.value)}
                     className="w-full p-1.5 bg-[#F0F4F6] border border-[#DFE3E5] rounded text-xs text-[#181C1E] focus:outline-none"
                   >
-                    <option value="">All Semesters</option>
-                    <option value="3">3rd Year (6th Sem)</option>
-                    <option value="2">2nd Year (4th Sem)</option>
-                    <option value="4">4th Year (8th Sem)</option>
+                    <option value="">All Years</option>
+                    <option value="1">1st Year (1st/2nd Sem)</option>
+                    <option value="2">2nd Year (3rd/4th Sem)</option>
+                    <option value="3">3rd Year (5th/6th Sem)</option>
+                    <option value="4">4th Year (7th/8th Sem)</option>
                   </select>
                 </div>
                 <div>
@@ -401,10 +545,12 @@ export const StudentRegistryView: React.FC = () => {
                     className="w-full p-1.5 bg-[#F0F4F6] border border-[#DFE3E5] rounded text-xs text-[#181C1E] focus:outline-none"
                   >
                     <option value="">All Branches</option>
+                    <option value="CS">CS / CSE</option>
                     <option value="CSE">CSE</option>
-                    <option value="ISE">ISE</option>
-                    <option value="ECE">ECE</option>
-                    <option value="MECH">MECH</option>
+                    <option value="IS">IS / ISE</option>
+                    <option value="EC">EC / ECE</option>
+                    <option value="ME">ME / MECH</option>
+                    <option value="IM">IM / IEM</option>
                   </select>
                 </div>
                 <div>
@@ -418,6 +564,19 @@ export const StudentRegistryView: React.FC = () => {
                     <option value="VERIFIED">Verified</option>
                     <option value="PENDING">Pending Audit</option>
                     <option value="FLAGGED">Flagged / Rectification</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-[#44474D] uppercase tracking-wider block mb-1">Priority Status</label>
+                  <select
+                    value={priorityFilter}
+                    onChange={(e) => setPriorityFilter(e.target.value as any)}
+                    className="w-full p-1.5 bg-[#F0F4F6] border border-[#DFE3E5] rounded text-xs text-[#181C1E] focus:outline-none"
+                  >
+                    <option value="">All Priority States</option>
+                    <option value="PENDING">Priority Pending</option>
+                    <option value="ASSIGNED">Priority Assigned</option>
+                    <option value="UPDATED">Priority Updated</option>
                   </select>
                 </div>
                 <div>
@@ -441,17 +600,17 @@ export const StudentRegistryView: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-bold text-[#181C1E] dark:text-[#F8FAFC]">Registered Student Applications</span>
                   <span className="text-[10px] px-2 py-0.5 rounded bg-[#DFE3E5] dark:bg-[#1E293B] text-[#181C1E] dark:text-[#E2E8F0] font-medium">
-                    {displayedStudents.length} of {students.length} Records
+                    {sortedDisplayedStudents.length} of {students.length} Records
                   </span>
                 </div>
-                <div className="text-xs text-[#74777E] dark:text-[#94A3B8]">BVB Memorial Block Cohort</div>
+                <div className="text-xs text-[#74777E] dark:text-[#94A3B8]">Institutional Cohort</div>
               </div>
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs text-[#181C1E] dark:text-[#E2E8F0]">
                   <thead>
                     <tr className="bg-[#F0F4F6] dark:bg-[#0A1626] text-[10px] uppercase font-bold text-[#44474D] dark:text-[#94A3B8] tracking-wider border-b border-[#DFE3E5] dark:border-[#293B52]">
-                      <th className="py-2.5 px-3">Queue #</th>
+                      <th className="py-2.5 px-3">Priority</th>
                       <th className="py-2.5 px-3">Candidate Details</th>
                       <th className="py-2.5 px-3">Branch</th>
                       <th className="py-2.5 px-3">SBI Collect Ref & Timestamp</th>
@@ -492,7 +651,7 @@ export const StudentRegistryView: React.FC = () => {
                           </div>
                         </td>
                       </tr>
-                    ) : displayedStudents.length === 0 ? (
+                    ) : sortedDisplayedStudents.length === 0 ? (
                       <tr>
                         <td colSpan={7} className="py-10 text-center text-xs text-[#74777E] dark:text-[#94A3B8]">
                           {students.length === 0 ? (
@@ -507,8 +666,9 @@ export const StudentRegistryView: React.FC = () => {
                         </td>
                       </tr>
                     ) : (
-                      displayedStudents.map((stu, idx) => {
-                        const priority = stu.assigned_priority || (idx + 1);
+                      sortedDisplayedStudents.map((stu, idx) => {
+                        const priorityMeta = getPriorityBadgeMeta(stu);
+                        const hasPriority = stu.assigned_priority !== null && stu.assigned_priority !== undefined;
                         const isFeeVerified = stu.fee_status === 'VERIFIED';
                         const isSelected = activeDossier?.id === stu.id;
 
@@ -523,8 +683,13 @@ export const StudentRegistryView: React.FC = () => {
                             }`}
                           >
                             <td className="py-3 px-3 align-middle">
-                              <div className="inline-flex items-center justify-center w-7 h-7 rounded bg-[#07203C] dark:bg-[#05101C] text-white text-xs font-bold border dark:border-[#293B52]">
-                                {String(priority).padStart(2, '0')}
+                              <div className="flex flex-col gap-1 items-start">
+                                <span className={`inline-flex items-center justify-center px-2 py-0.5 rounded text-[11px] font-bold border ${priorityMeta.boxClass}`}>
+                                  {priorityMeta.shortText}
+                                </span>
+                                <span className="text-[9px] font-semibold text-[#627084] dark:text-[#94A3B8]">
+                                  {priorityMeta.label}
+                                </span>
                               </div>
                             </td>
                             <td className="py-3 px-3">
@@ -540,13 +705,17 @@ export const StudentRegistryView: React.FC = () => {
                             </td>
                             <td className="py-3 px-3">
                               <span className="px-2 py-0.5 rounded bg-[#E5E9EB] dark:bg-[#1E293B] text-[#181C1E] dark:text-[#E2E8F0] text-[10px] font-semibold">
-                                {stu.department} · S{stu.academic_year ? stu.academic_year * 2 : 6}
+                                {stu.department} · Sem {stu.current_semester || (stu.academic_year ? stu.academic_year * 2 : 1)}
                               </span>
                             </td>
                             <td className="py-3 px-3">
                               <div className="flex flex-col font-mono text-[11px]">
-                                <span className="font-bold text-[#07203C] dark:text-[#63D6C6]">{stu.fee_receipt_ref || `DUK89324${String(idx + 1).padStart(2, '0')}`}</span>
-                                <span className="text-[10px] text-[#74777E] dark:text-[#94A3B8]">12-Jul 09:14:{String(idx * 4 + 10).padStart(2, '0')} IST</span>
+                                <span className="font-bold text-[#07203C] dark:text-[#63D6C6]">{stu.fee_receipt_ref || 'Not Submitted'}</span>
+                                <span className="text-[10px] text-[#74777E] dark:text-[#94A3B8]">
+                                  {stu.fee_payment_timestamp
+                                    ? new Date(stu.fee_payment_timestamp).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
+                                    : 'Awaiting Payment'}
+                                </span>
                               </div>
                             </td>
                             <td className="py-3 px-3">
@@ -560,11 +729,23 @@ export const StudentRegistryView: React.FC = () => {
                               </div>
                             </td>
                             <td className="py-3 px-3">
-                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded whitespace-nowrap ${
-                                isFeeVerified ? 'bg-[#9DEFE3]/50 dark:bg-[#07362E] text-[#005049] dark:text-[#4ADE80]' : 'bg-[#FFDAD6] dark:bg-[#381E10] text-[#93000A] dark:text-[#FB923C]'
-                              }`}>
-                                {isFeeVerified ? `Eligible Turn ${priority}` : 'Doc Pending'}
-                              </span>
+                              {stu.allocated_seat_id ? (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded whitespace-nowrap bg-[#E7F2ED] dark:bg-[#07362E] text-[#1E7B54] dark:text-[#4ADE80] font-mono">
+                                  Allocated · {stu.allocated_seat_id}
+                                </span>
+                              ) : (
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded whitespace-nowrap ${
+                                  isFeeVerified && hasPriority
+                                    ? 'bg-[#9DEFE3]/50 dark:bg-[#07362E] text-[#005049] dark:text-[#4ADE80]'
+                                    : isFeeVerified
+                                    ? 'bg-[#FAF4E6] dark:bg-[#252219] text-[#9C7A2E] dark:text-[#FBBF24]'
+                                    : 'bg-[#FFDAD6] dark:bg-[#381E10] text-[#93000A] dark:text-[#FB923C]'
+                                }`}>
+                                  {isFeeVerified
+                                    ? (hasPriority ? `Eligible · Priority #${stu.assigned_priority}` : 'Fee Verified · Priority Pending')
+                                    : 'Doc Pending'}
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 px-3 text-right">
                               <button className="px-2 py-1 bg-[#07203C] dark:bg-[#17283D] hover:bg-[#203653] dark:hover:bg-[#253D5B] text-white rounded text-[10px] font-bold transition-colors">
@@ -580,7 +761,7 @@ export const StudentRegistryView: React.FC = () => {
               </div>
 
               <div className="p-3 bg-[#F0F4F6] dark:bg-[#0A1626] border-t border-[#DFE3E5] dark:border-[#293B52] flex items-center justify-between text-xs text-[#74777E] dark:text-[#94A3B8]">
-                <span>Showing {displayedStudents.length} of {students.length} applications</span>
+                <span>Showing {sortedDisplayedStudents.length} of {students.length} applications</span>
                 <span className="font-mono text-[11px]">SIT LAN Sync Active</span>
               </div>
             </div>
@@ -608,22 +789,34 @@ export const StudentRegistryView: React.FC = () => {
                       {activeDossier.full_name?.slice(0, 2).toUpperCase() || 'ST'}
                     </div>
                     <div className="flex flex-col">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <h2 className="text-base font-bold text-white">{activeDossier.full_name}</h2>
-                        <span className="px-1.5 py-0.5 rounded bg-[#A0F1E6] text-[#00201D] text-[10px] font-bold">
-                          Priority #{activeDossier.assigned_priority || 1}
-                        </span>
+                        {(() => {
+                          const meta = getPriorityBadgeMeta(activeDossier);
+                          return (
+                            <span className="px-2 py-0.5 rounded bg-[#A0F1E6] text-[#00201D] text-[10px] font-bold">
+                              {activeDossier.assigned_priority != null
+                                ? `Priority #${activeDossier.assigned_priority} · ${meta.label}`
+                                : 'Priority Pending'}
+                            </span>
+                          );
+                        })()}
                       </div>
                       <span className="text-xs text-[#8A9FC1] font-mono">
-                        USN: {activeDossier.college_id} · {activeDossier.department} 6th Sem · Merit Quota
+                        USN: {activeDossier.college_id} · {activeDossier.department} · Sem {activeDossier.current_semester || (activeDossier.academic_year ? activeDossier.academic_year * 2 : 1)} · {activeDossier.quota_category || 'GENERAL'} Quota
                       </span>
+                      {activeDossier.allocated_seat_id && (
+                        <span className="text-[11px] text-[#9DEFE3] font-mono font-bold mt-0.5">
+                          Allocated Bed: {activeDossier.allocated_seat_id}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <BadgeCheck className="w-6 h-6 text-[#84D5CA]" />
                 </div>
 
                 {/* Dossier Tabs */}
-                <div className="flex items-center bg-[#E5E9EB] dark:bg-[#0A1626] px-2 pt-2 gap-1 border-b border-[#DFE3E5] dark:border-[#293B52] text-xs transition-colors">
+                <div className="flex items-center flex-wrap bg-[#E5E9EB] dark:bg-[#0A1626] px-2 pt-2 gap-1 border-b border-[#DFE3E5] dark:border-[#293B52] text-xs transition-colors">
                   <button
                     onClick={() => setDossierTab('fee')}
                     className={`px-3 py-1.5 rounded-t font-bold transition-all ${
@@ -633,6 +826,16 @@ export const StudentRegistryView: React.FC = () => {
                     }`}
                   >
                     Fee Evidence
+                  </button>
+                  <button
+                    onClick={() => setDossierTab('priority')}
+                    className={`px-3 py-1.5 rounded-t font-bold transition-all ${
+                      dossierTab === 'priority'
+                        ? 'bg-white dark:bg-[#111F32] text-[#07203C] dark:text-[#F8FAFC] shadow-xs'
+                        : 'text-[#44474D] dark:text-[#94A3B8] hover:text-[#181C1E] dark:hover:text-[#F8FAFC]'
+                    }`}
+                  >
+                    Priority
                   </button>
                   <button
                     onClick={() => setDossierTab('profile')}
@@ -788,7 +991,7 @@ export const StudentRegistryView: React.FC = () => {
                       </label>
                     </div>
 
-                    {/* Warden Override & Fee Actions */}
+                    {/* Fee & Admission Verification Controls */}
                     <div className="space-y-2 pt-1">
                       <div className="grid grid-cols-2 gap-2">
                         <button
@@ -796,22 +999,147 @@ export const StudentRegistryView: React.FC = () => {
                           className="w-full py-2 bg-[#016A62] hover:bg-[#005049] text-white text-xs font-bold rounded shadow-xs transition-colors flex items-center justify-center gap-1.5"
                         >
                           <Check className="w-3.5 h-3.5" />
-                          <span>Confirm Queue #{activeDossier.assigned_priority || 1}</span>
+                          <span>Verify Fee &amp; Admission</span>
                         </button>
                         <button
-                          onClick={() => alert(`Correction notice dispatched to ${activeDossier.college_id}`)}
+                          onClick={() => setDossierTab('priority')}
                           className="w-full py-2 bg-[#F0F4F6] hover:bg-[#DFE3E5] text-[#181C1E] text-xs font-bold rounded border border-[#DFE3E5] transition-colors"
                         >
-                          Request Correction
+                          {activeDossier.assigned_priority != null ? `Priority #${activeDossier.assigned_priority}` : 'Assign Priority'}
                         </button>
                       </div>
                       <button
                         onClick={() => handleVerifyFee(activeDossier.id, 'REJECTED')}
                         className="w-full py-1.5 text-[#BA1A1A] hover:bg-[#FFDAD6]/30 text-xs font-bold rounded transition-colors"
                       >
-                        Reject Evidence & Disqualify Priority
+                        Reject Fee Evidence
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {/* Tab 1B: Priority Assignment & History */}
+                {dossierTab === 'priority' && (
+                  <div className="p-4 space-y-4 text-xs text-[#181C1E]">
+                    {(() => {
+                      const meta = getPriorityBadgeMeta(activeDossier);
+                      const isUpdating = activeDossier.assigned_priority !== null && activeDossier.assigned_priority !== undefined;
+                      return (
+                        <>
+                          <div className="p-3 bg-[#F0F4F6] rounded-lg border border-[#DFE3E5] flex items-center justify-between gap-3">
+                            <div>
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-[#74777E]">Current Cohort Priority</div>
+                              <div className="text-base font-bold font-mono text-[#07203C] mt-0.5">
+                                {isUpdating ? `Priority #${activeDossier.assigned_priority}` : 'Priority Pending'}
+                              </div>
+                              <div className="text-[11px] text-[#44474D]">
+                                Cohort: Year {activeDossier.academic_year || 1} · Fee Status: {activeDossier.fee_status || 'PENDING'}
+                              </div>
+                            </div>
+                            <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${meta.chipClass}`}>
+                              {meta.label}
+                            </span>
+                          </div>
+
+                          {canEditPriority ? (
+                            <form
+                              onSubmit={(e) => handleAssignOrUpdatePriority(e, activeDossier)}
+                              className="p-3.5 bg-[#F7F6F1] rounded-xl border border-[#DFE3E5] space-y-3"
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-[#07203C] text-xs">
+                                  {isUpdating ? 'Edit / Correct Priority Number' : 'Assign Priority Number'}
+                                </span>
+                                <span className="text-[10px] text-[#627084] font-semibold">Hostel Office Exclusive</span>
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-[#203653] mb-1">
+                                  Priority Number (Positive Integer &ge; 1)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  step={1}
+                                  required
+                                  value={priorityInput}
+                                  onChange={(e) => setPriorityInput(e.target.value)}
+                                  placeholder="Enter verified priority number (e.g. 1)"
+                                  className="w-full px-3 py-2 bg-white border border-[#DFE3E5] rounded font-mono text-xs text-[#181C1E]"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-[#203653] mb-1">
+                                  {isUpdating ? 'Reason for Priority Change (Mandatory)' : 'Verification / Assignment Note (Optional)'}
+                                </label>
+                                <input
+                                  type="text"
+                                  required={isUpdating}
+                                  value={priorityReason}
+                                  onChange={(e) => setPriorityReason(e.target.value)}
+                                  placeholder={isUpdating ? 'Enter mandatory audit reason for changing priority...' : 'e.g. Verified SBI fee & admission document rank'}
+                                  className="w-full px-3 py-2 bg-white border border-[#DFE3E5] rounded text-xs text-[#181C1E]"
+                                />
+                              </div>
+
+                              <button
+                                type="submit"
+                                disabled={prioritySubmitting}
+                                className="w-full py-2 px-3 bg-[#07203C] hover:bg-[#203653] text-white text-xs font-bold rounded flex items-center justify-center gap-1.5 disabled:opacity-50"
+                              >
+                                <Save className="w-3.5 h-3.5" />
+                                <span>
+                                  {prioritySubmitting
+                                    ? 'Saving...'
+                                    : isUpdating
+                                    ? 'Edit Priority'
+                                    : 'Assign Priority'}
+                                </span>
+                              </button>
+                            </form>
+                          ) : (
+                            <div className="p-3 bg-[#FAF4E6] border border-[#E8DFC9] rounded-lg text-[11px] text-[#7D5E1F]">
+                              Priority assignment and corrections are strictly restricted to authorized <strong>Hostel Office</strong> accounts.
+                            </div>
+                          )}
+
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-[#74777E]">
+                                Priority Audit History
+                              </span>
+                              {historyLoading && <span className="text-[10px] text-[#627084]">Refreshing...</span>}
+                            </div>
+                            {priorityHistory.length === 0 ? (
+                              <div className="p-3 bg-[#F0F4F6] rounded border border-[#DFE3E5] text-[11px] text-[#627084]">
+                                No priority assignment or change entries recorded yet.
+                              </div>
+                            ) : (
+                              <div className="space-y-2 max-h-52 overflow-y-auto">
+                                {priorityHistory.map((entry) => (
+                                  <div key={entry.id} className="p-2.5 bg-[#F0F4F6] rounded border border-[#DFE3E5] space-y-1">
+                                    <div className="flex items-center justify-between">
+                                      <span className="font-bold text-[#07203C]">{entry.action}</span>
+                                      <span className="font-mono text-[10px] text-[#627084]">
+                                        {entry.oldPriority != null ? `#${entry.oldPriority} -> #${entry.newPriority}` : `Assigned #${entry.newPriority}`}
+                                      </span>
+                                    </div>
+                                    {entry.reason && (
+                                      <div className="text-[11px] text-[#181C1E]">Reason: {entry.reason}</div>
+                                    )}
+                                    <div className="text-[10px] text-[#627084] font-mono">
+                                      {entry.actorIdentifier} ({entry.actorRole}) ·{' '}
+                                      {new Date(entry.timestamp).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -910,6 +1238,20 @@ export const StudentRegistryView: React.FC = () => {
                 {dossierTab === 'audit' && (
                   <div className="p-4 space-y-2 text-xs">
                     <span className="text-[10px] font-bold text-[#74777E] uppercase block mb-1">Dossier Audit Entries</span>
+                    {priorityHistory.map((entry) => (
+                      <div key={entry.id} className="p-2.5 bg-[#F0F4F6] rounded border border-[#DFE3E5] space-y-0.5">
+                        <div className="font-semibold text-[#07203C] flex items-center justify-between">
+                          <span>{entry.action === 'PRIORITY_UPDATED' ? 'Priority Updated' : 'Priority Assigned'}</span>
+                          <span className="font-mono text-[10px]">
+                            {entry.oldPriority != null ? `#${entry.oldPriority} -> #${entry.newPriority}` : `#${entry.newPriority}`}
+                          </span>
+                        </div>
+                        {entry.reason && <div className="text-[11px] text-[#44474D]">Reason: {entry.reason}</div>}
+                        <span className="font-mono text-[10px] text-[#74777E]">
+                          {entry.actorIdentifier} ({entry.actorRole}) · {new Date(entry.timestamp).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                        </span>
+                      </div>
+                    ))}
                     {activeDossier.fee_payment_timestamp ? (
                       <div className="p-2.5 bg-[#F0F4F6] rounded border border-[#DFE3E5]">
                         <div className="font-semibold text-[#181C1E]">Fee Submission Recorded</div>

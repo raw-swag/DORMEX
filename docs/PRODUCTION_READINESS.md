@@ -30,7 +30,7 @@ DORMEX is a **decoupled full-stack application**:
 [Browser Client]
        │
        ▼ HTTPS (Same-Origin)
-[Vercel Frontend Proxy] (dormex.vercel.app)
+[Vercel Frontend Proxy] (dormex-sit.vercel.app)
        │
        ├─► /api/*    ──► [Render Backend API] (dormex-api.onrender.com)
        ├─► /health   ──► [Render Backend API] (Liveness Probe)

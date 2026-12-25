@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { AdminDashboard } from './AdminDashboard.js';
+import { apiFetch } from '../context/AuthContext.js';
 
 let mockSession: any = {
   role: 'SUPER_ADMIN',
@@ -53,7 +54,8 @@ vi.mock('../context/AuthContext.js', () => ({
             id: 'cyc_001',
             academic_year: '2026-27',
             semester: 'ODD',
-            status: 'ACTIVE',
+            status: 'DRAFT',
+            waiting_room_threshold: 45,
             active_turn_priority: 14,
             active_turn_expires_at: '2026-11-20T12:00:00.000Z',
           },
@@ -270,6 +272,25 @@ describe('AdminDashboard Genuine DOM Audit Trail Drawer Suite', () => {
 
     // Assert drawer is no longer mounted in DOM
     expect(screen.queryByText('Institutional Audit Ledger')).toBeNull();
+  });
+
+  it('provides an explicit per-pool waiting-room threshold and saves it without changing cycle status', async () => {
+    render(<AdminDashboard />);
+
+    const thresholdInput = await screen.findByRole('spinbutton', { name: /Waiting-room threshold for/i });
+    expect((thresholdInput as HTMLInputElement).value).toBe('45');
+    expect(screen.getByText(/checked separately in every active pool/i)).toBeDefined();
+
+    fireEvent.change(thresholdInput, { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save threshold' }));
+
+    await waitFor(() => {
+      const updateCall = vi.mocked(apiFetch).mock.calls.find(
+        ([url, options]) => url === '/api/allocation-cycles/cyc_001/status' && options?.method === 'PUT'
+      );
+      expect(updateCall).toBeDefined();
+      expect(JSON.parse(String(updateCall?.[1]?.body))).toEqual({ waitingRoomThreshold: 3 });
+    });
   });
 });
 

@@ -271,6 +271,11 @@ describe('DORMEX — Student Identity, Aliases & Mandatory Onboarding Suite', ()
       const profileId = 'prof_1si25cs233';
       const studentUserId = 'usr_1si25cs233';
 
+      // Activate account before student session calls
+      await request(app.server)
+        .post('/api/auth/activate-account')
+        .send({ token: regRes.body.activationToken, initialPassword: 'Siddharth#2026Pass' });
+
       // Student attempts to change USN or fee status via profile update endpoint
       const hackAttempt = await request(app.server)
         .put(`/api/students/${profileId}/profile`)
@@ -399,14 +404,17 @@ describe('DORMEX — Student Identity, Aliases & Mandatory Onboarding Suite', ()
         });
       const profileA = 'prof_1si25cs211';
 
-      // 2. Register student B
-      await request(app.server)
+      // 2. Register and activate student B
+      const regB = await request(app.server)
         .post('/api/students')
         .set('x-user-id', 'usr_adm_onb')
         .send({
           usn: '1SI25CS222',
           full_name: 'Student Beta',
         });
+      await request(app.server)
+        .post('/api/auth/activate-account')
+        .send({ token: regB.body.activationToken, initialPassword: 'BetaSecure#2026!' });
       const studentB_UserId = 'usr_1si25cs222';
 
       // Student B attempts to submit profile for Student A
@@ -429,14 +437,17 @@ describe('DORMEX — Student Identity, Aliases & Mandatory Onboarding Suite', ()
     });
 
     it('blocks incomplete resident profiles from joining allocation cycle queue', async () => {
-      // Register a new resident who has profile_submitted = FALSE
-      await request(app.server)
+      // Register and activate a resident who has profile_submitted = FALSE
+      const regQ = await request(app.server)
         .post('/api/students')
         .set('x-user-id', 'usr_adm_onb')
         .send({
           usn: '1SI25CS277',
           full_name: 'Queue Candidate',
         });
+      await request(app.server)
+        .post('/api/auth/activate-account')
+        .send({ token: regQ.body.activationToken, initialPassword: 'QueueSecure#2026!' });
       const profileId = 'prof_1si25cs277';
       const userId = 'usr_1si25cs277';
 

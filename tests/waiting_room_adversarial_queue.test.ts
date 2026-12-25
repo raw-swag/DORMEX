@@ -128,7 +128,7 @@ describe('DORMEX Phase 2: Waiting Room Adversarial Queue & Concurrency Suite', (
       const poolId = 'pool_dup_1';
       await setupBaseFixtures(cycleId, poolId);
 
-      const cand = await createCandidate(1, 'GENERAL');
+      const cand = await createCandidate(1, 'GENERAL', 201);
       const actor: AuthActor = {
         id: cand.userId,
         college_id: cand.collegeId,

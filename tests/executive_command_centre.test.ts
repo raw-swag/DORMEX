@@ -6,6 +6,7 @@ import { reconcileAndRunMigrations } from '../src/db/migrate.js';
 import { seedDatabase } from '../src/db/seed.js';
 import { buildApp } from '../src/app.js';
 import { can, canAsync, AuthActor } from '../src/auth/policy.js';
+import { defaultEmailService, StandardSmtpEmailProvider, TestEmailProvider } from '../src/auth/emailService.js';
 
 describe('Executive Command Centre & Governance Integrity Suite', () => {
   let db: DatabaseService;
@@ -100,6 +101,30 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
       // Verify user session_version incremented in database
       const userRes = await db.query(`SELECT session_version FROM users WHERE id = 'usr_office'`);
       expect(userRes.rows[0].session_version).toBeGreaterThan(1);
+    });
+  });
+
+  describe('2b. Safe Email Provider Diagnostics', () => {
+    it('reports the selected SMTP provider and readiness without returning credential values', async () => {
+      defaultEmailService.setActiveProvider(new StandardSmtpEmailProvider(
+        'smtp.institution.example',
+        587,
+        'mailer@institution.example',
+        'not-a-real-secret',
+        'DORMEX <mailer@institution.example>',
+      ));
+      try {
+        const res = await request(app)
+          .get('/api/executive/diagnostics')
+          .set('Authorization', `Bearer ${execToken}`);
+
+        expect(res.status).toBe(200);
+        expect(res.body.diagnostics.emailProvider).toBe('SMTP_GATEWAY');
+        expect(res.body.diagnostics.emailProviderConfigured).toBe(true);
+        expect(JSON.stringify(res.body)).not.toContain('not-a-real-secret');
+      } finally {
+        defaultEmailService.setActiveProvider(new TestEmailProvider());
+      }
     });
   });
 

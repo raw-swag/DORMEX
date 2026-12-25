@@ -100,11 +100,15 @@ describe('DORMEX Hosting, TLS & Production Environment Integrity Suite', () => {
   });
 
   describe('3. Vercel Configuration & Rewrites', () => {
-    it('vercel.json exists, parses valid JSON, and prioritizes /api/*, /health, and /readyz rewrites before SPA fallback', () => {
+    it('vercel.json routes API and exact health probes through /api/proxy before SPA fallback without hardcoded production rewrites', () => {
       const vercelPath = path.resolve(process.cwd(), 'vercel.json');
       expect(fs.existsSync(vercelPath)).toBe(true);
 
-      const vercelConfig = JSON.parse(fs.readFileSync(vercelPath, 'utf-8'));
+      const raw = fs.readFileSync(vercelPath, 'utf-8');
+      expect(raw).not.toContain('dormex-api.onrender.com');
+      expect(raw).not.toContain('dormex-api-s4qq.onrender.com');
+
+      const vercelConfig = JSON.parse(raw);
       expect(vercelConfig.version).toBe(2);
       expect(Array.isArray(vercelConfig.rewrites)).toBe(true);
 
@@ -112,15 +116,17 @@ describe('DORMEX Hosting, TLS & Production Environment Integrity Suite', () => {
       const apiRewriteIdx = rewrites.findIndex((r: any) => r.source === '/api/(.*)');
       const healthRewriteIdx = rewrites.findIndex((r: any) => r.source === '/health');
       const readyzRewriteIdx = rewrites.findIndex((r: any) => r.source === '/readyz');
-      const spaRewriteIdx = rewrites.findIndex((r: any) => r.source === '/(.*)');
+      const spaRewriteIdx = rewrites.findIndex((r: any) => r.source === '/((?!api/).*)');
 
       expect(apiRewriteIdx).toBeGreaterThanOrEqual(0);
-      expect(healthRewriteIdx).toBeGreaterThanOrEqual(0);
-      expect(readyzRewriteIdx).toBeGreaterThanOrEqual(0);
+      expect(healthRewriteIdx).toBeGreaterThan(apiRewriteIdx);
+      expect(readyzRewriteIdx).toBeGreaterThan(healthRewriteIdx);
       expect(spaRewriteIdx).toBeGreaterThan(apiRewriteIdx);
-      expect(spaRewriteIdx).toBeGreaterThan(healthRewriteIdx);
-      expect(spaRewriteIdx).toBeGreaterThan(readyzRewriteIdx);
-      expect(rewrites[apiRewriteIdx].destination).toContain('/api/$1');
+      expect(rewrites[apiRewriteIdx].destination).toBe('/api/proxy?__proxy_path=$1');
+      expect(rewrites[healthRewriteIdx].destination).toBe('/api/proxy?__proxy_path=health');
+      expect(rewrites[readyzRewriteIdx].destination).toBe('/api/proxy?__proxy_path=readyz');
+      expect(healthRewriteIdx).toBeLessThan(spaRewriteIdx);
+      expect(readyzRewriteIdx).toBeLessThan(spaRewriteIdx);
       expect(rewrites[spaRewriteIdx].destination).toBe('/index.html');
     });
 

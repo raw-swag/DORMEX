@@ -73,6 +73,7 @@ export const ALL_33_SCHEMA_TABLES: TableRequirement[] = [
       { name: 'id', expectedTypes: ['text'], nullable: false },
       { name: 'user_id', expectedTypes: ['text'], nullable: false },
       { name: 'college_id', expectedTypes: ['text'], nullable: false },
+      { name: 'college_ref_id', expectedTypes: ['text'], nullable: true },
       { name: 'full_name', expectedTypes: ['text'], nullable: false },
       { name: 'admission_batch_year', expectedTypes: ['text'], nullable: true },
       { name: 'academic_year', expectedTypes: ['integer'], nullable: false },
@@ -788,6 +789,175 @@ export const ALL_33_SCHEMA_TABLES: TableRequirement[] = [
     uniqueConstraints: [['grant_token_hash']],
     foreignKeys: [
       { column: 'user_id', foreignTable: 'users', foreignColumn: 'id' },
+    ],
+  },
+];
+
+export const NEWER_MIGRATION_TABLES: TableRequirement[] = [
+  {
+    tableName: 'colleges',
+    columns: [
+      { name: 'id', expectedTypes: ['text'], nullable: false },
+      { name: 'code', expectedTypes: ['text'], nullable: false },
+      { name: 'name', expectedTypes: ['text'], nullable: false },
+      { name: 'domain', expectedTypes: ['text'], nullable: true },
+      { name: 'city', expectedTypes: ['text'], nullable: false },
+      { name: 'state', expectedTypes: ['text'], nullable: false },
+      { name: 'is_active', expectedTypes: ['boolean'], nullable: false },
+    ],
+    primaryKey: ['id'],
+    uniqueConstraints: [['code']],
+    indexes: ['idx_colleges_code', 'idx_colleges_active'],
+  },
+  {
+    tableName: 'permission_delegations',
+    columns: [
+      { name: 'id', expectedTypes: ['text'], nullable: false },
+      { name: 'delegator_user_id', expectedTypes: ['text'], nullable: false },
+      { name: 'grantee_user_id', expectedTypes: ['text'], nullable: false },
+      { name: 'permission_action', expectedTypes: ['text'], nullable: false },
+      { name: 'status', expectedTypes: ['text'], nullable: false },
+      { name: 'expires_at', expectedTypes: ['timestamp'], nullable: false },
+    ],
+    primaryKey: ['id'],
+    foreignKeys: [
+      { column: 'delegator_user_id', foreignTable: 'users', foreignColumn: 'id' },
+      { column: 'grantee_user_id', foreignTable: 'users', foreignColumn: 'id' },
+    ],
+  },
+  {
+    tableName: 'system_settings',
+    columns: [
+      { name: 'key', expectedTypes: ['text'], nullable: false },
+    ],
+    primaryKey: ['key'],
+  },
+  {
+    tableName: 'database_backups',
+    columns: [
+      { name: 'id', expectedTypes: ['text'], nullable: false },
+      { name: 'backup_label', expectedTypes: ['text'], nullable: false },
+      { name: 'sha256_checksum', expectedTypes: ['text'], nullable: false },
+      { name: 'created_by', expectedTypes: ['text'], nullable: false },
+    ],
+    primaryKey: ['id'],
+  },
+  {
+    tableName: 'system_incidents',
+    columns: [
+      { name: 'id', expectedTypes: ['text'], nullable: false },
+      { name: 'incident_type', expectedTypes: ['text'], nullable: false },
+      { name: 'severity', expectedTypes: ['text'], nullable: false },
+      { name: 'status', expectedTypes: ['text'], nullable: false },
+      { name: 'actor_id', expectedTypes: ['text'], nullable: false },
+    ],
+    primaryKey: ['id'],
+  },
+  {
+    tableName: 'student_import_batches',
+    columns: [
+      { name: 'id', expectedTypes: ['text'], nullable: false },
+      { name: 'source_filename', expectedTypes: ['text'], nullable: false },
+      { name: 'college_ref_id', expectedTypes: ['text'], nullable: true },
+      { name: 'status', expectedTypes: ['text'], nullable: false },
+    ],
+    primaryKey: ['id'],
+    foreignKeys: [
+      { column: 'college_ref_id', foreignTable: 'colleges', foreignColumn: 'id' },
+    ],
+  },
+  {
+    tableName: 'student_import_rows',
+    columns: [
+      { name: 'id', expectedTypes: ['text'], nullable: false },
+      { name: 'batch_id', expectedTypes: ['text'], nullable: false },
+      { name: 'usn', expectedTypes: ['text'], nullable: true },
+      { name: 'verification_status', expectedTypes: ['text'], nullable: false },
+      { name: 'import_eligible', expectedTypes: ['boolean'], nullable: false },
+    ],
+    primaryKey: ['id'],
+    foreignKeys: [
+      { column: 'batch_id', foreignTable: 'student_import_batches', foreignColumn: 'id' },
+    ],
+    indexes: ['idx_student_import_rows_batch', 'idx_student_import_rows_usn'],
+  },
+  {
+    tableName: 'email_delivery_logs',
+    columns: [
+      { name: 'id', expectedTypes: ['text'], nullable: false },
+      { name: 'recipient_email', expectedTypes: ['text'], nullable: false },
+      { name: 'purpose', expectedTypes: ['text'], nullable: false },
+      { name: 'provider', expectedTypes: ['text'], nullable: false },
+      { name: 'status', expectedTypes: ['text'], nullable: false },
+    ],
+    primaryKey: ['id'],
+    indexes: ['idx_email_delivery_logs_usn', 'idx_email_delivery_logs_batch', 'idx_email_delivery_logs_status'],
+  },
+];
+
+/**
+ * Post-065 incremental columns, foreign keys, and indexes added to existing tables
+ * across migrations 063, 064, and 065.
+ */
+export const POST_065_SCHEMA_EXTENSIONS: TableRequirement[] = [
+  {
+    tableName: 'users',
+    columns: [
+      { name: 'activated_at', expectedTypes: ['timestamp'], nullable: true },
+      { name: 'must_change_password', expectedTypes: ['boolean'], nullable: false },
+      { name: 'college_ref_id', expectedTypes: ['text'], nullable: true },
+    ],
+    foreignKeys: [
+      { column: 'college_ref_id', foreignTable: 'colleges', foreignColumn: 'id' },
+    ],
+    indexes: ['uq_users_college_id_lower', 'uq_users_email_lower'],
+  },
+  {
+    tableName: 'students',
+    columns: [
+      { name: 'college_ref_id', expectedTypes: ['text'], nullable: true },
+    ],
+    foreignKeys: [
+      { column: 'college_ref_id', foreignTable: 'colleges', foreignColumn: 'id' },
+    ],
+    indexes: ['uq_students_usn_lower', 'uq_students_email_lower'],
+  },
+  {
+    tableName: 'student_profiles',
+    columns: [
+      { name: 'correction_reason', expectedTypes: ['text'], nullable: true },
+      { name: 'college_ref_id', expectedTypes: ['text'], nullable: true },
+    ],
+    foreignKeys: [
+      { column: 'college_ref_id', foreignTable: 'colleges', foreignColumn: 'id' },
+    ],
+    indexes: ['uq_student_profiles_pool_priority'],
+  },
+  {
+    tableName: 'buildings',
+    columns: [
+      { name: 'college_ref_id', expectedTypes: ['text'], nullable: true },
+    ],
+    foreignKeys: [
+      { column: 'college_ref_id', foreignTable: 'colleges', foreignColumn: 'id' },
+    ],
+  },
+  {
+    tableName: 'allocation_cycles',
+    columns: [
+      { name: 'college_ref_id', expectedTypes: ['text'], nullable: true },
+    ],
+    foreignKeys: [
+      { column: 'college_ref_id', foreignTable: 'colleges', foreignColumn: 'id' },
+    ],
+  },
+  {
+    tableName: 'complaints',
+    columns: [
+      { name: 'college_ref_id', expectedTypes: ['text'], nullable: true },
+    ],
+    foreignKeys: [
+      { column: 'college_ref_id', foreignTable: 'colleges', foreignColumn: 'id' },
     ],
   },
 ];

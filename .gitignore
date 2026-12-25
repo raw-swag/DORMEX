@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .env
+.env.staging.local
 .DS_Store
 *.log
 .agent/

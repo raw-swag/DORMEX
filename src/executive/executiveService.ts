@@ -41,6 +41,7 @@ export interface CreateStaffParams {
   email: string;
   fullName: string;
   passwordHash: string;
+  isActive?: boolean;
   role: string;
   scopeType?: string;
   scopeId?: string | null;
@@ -51,6 +52,7 @@ export interface CreateStaffParams {
 
 export interface UpdateStaffParams {
   staffUserId: string;
+  collegeId?: string;
   fullName?: string;
   email?: string;
   isActive?: boolean;
@@ -129,7 +131,7 @@ export class ExecutiveService {
     const buildingsRes = await this.db.query(`SELECT COUNT(*)::int as count FROM buildings`);
     const roomsRes = await this.db.query(`SELECT COUNT(*)::int as count FROM rooms`);
     const seatsRes = await this.db.query(`SELECT COUNT(*)::int as count FROM seats`);
-    const occupiedRes = await this.db.query(`SELECT COUNT(*)::int as count FROM allocations WHERE status = 'CONFIRMED'`);
+    const occupiedRes = await this.db.query(`SELECT COUNT(*)::int as count FROM allocations WHERE status = 'CURRENT'`);
     const cyclesRes = await this.db.query(`SELECT COUNT(*)::int as count FROM allocation_cycles WHERE status = 'ACTIVE'`);
     const complaintsRes = await this.db.query(`SELECT COUNT(*)::int as count FROM complaints WHERE status IN ('OPEN', 'ASSIGNED')`);
     const staffRes = await this.db.query(`
@@ -265,12 +267,26 @@ export class ExecutiveService {
    * Create a new staff member account.
    */
   async createStaff(params: CreateStaffParams): Promise<StaffMemberRecord> {
-    const { collegeId, email, fullName, passwordHash, role, scopeType = 'SYSTEM', scopeId = null, actorId } = params;
+    const {
+      collegeId,
+      email,
+      fullName,
+      passwordHash,
+      isActive = true,
+      role,
+      scopeType = 'SYSTEM',
+      scopeId = null,
+      actorId,
+    } = params;
 
-    // Check unique college_id and email
+    const cleanCollegeId = collegeId.trim().toUpperCase();
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanFullName = fullName.trim();
+
+    // Check unique college_id and email case-insensitively
     const dupCheck = await this.db.query(
-      `SELECT id FROM users WHERE college_id = $1 OR email = $2`,
-      [collegeId, email]
+      `SELECT id FROM users WHERE LOWER(college_id) = $1 OR LOWER(email) = $2`,
+      [cleanCollegeId.toLowerCase(), cleanEmail]
     );
     if (dupCheck.rows.length > 0) {
       throw new Error('DUPLICATE_IDENTITY: College ID or Email already exists.');
@@ -278,113 +294,169 @@ export class ExecutiveService {
 
     const userId = `usr_staff_${crypto.randomUUID().slice(0, 8)}`;
 
-    await this.db.query(
-      `INSERT INTO users (id, college_id, email, full_name, password_hash, is_active)
-       VALUES ($1, $2, $3, $4, $5, TRUE)`,
-      [userId, collegeId, email, fullName, passwordHash]
-    );
+    await this.db.transaction(async (client) => {
+      await client.query(
+        `INSERT INTO users (id, college_id, email, full_name, password_hash, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [userId, cleanCollegeId, cleanEmail, cleanFullName, passwordHash, isActive]
+      );
 
-    // Resolve role ID
-    const roleRes = await this.db.query(`SELECT id FROM roles WHERE name = $1`, [role]);
-    if (roleRes.rows.length === 0) {
-      throw new Error(`INVALID_ROLE: Role ${role} is not a recognized system role.`);
-    }
-    const roleId = roleRes.rows[0].id;
+      // Resolve role ID
+      const roleRes = await client.query(`SELECT id FROM roles WHERE name = $1`, [role]);
+      if (roleRes.rows.length === 0) {
+        throw new Error(`INVALID_ROLE: Role ${role} is not a recognized system role.`);
+      }
+      const roleId = roleRes.rows[0].id;
 
-    await this.db.query(
-      `INSERT INTO user_roles (id, user_id, role_id, scope_type, scope_id)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [`ur_${userId}`, userId, roleId, scopeType, scopeId]
-    );
+      await client.query(
+        `INSERT INTO user_roles (id, user_id, role_id, scope_type, scope_id)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [`ur_${userId}`, userId, roleId, scopeType, scopeId]
+      );
 
-    // Audit log
-    await this.db.query(
-      `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason, after_state)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [
-        `aud_${crypto.randomUUID()}`,
-        actorId,
-        'STAFF_CREATED',
-        'USER',
-        userId,
-        `Created staff account for ${fullName} (${collegeId})`,
-        JSON.stringify({ collegeId, email, fullName, role, scopeType, scopeId })
-      ]
-    );
+      // Audit log
+      await client.query(
+        `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason, after_state)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          `aud_${crypto.randomUUID()}`,
+          actorId,
+          'STAFF_CREATED',
+          'USER',
+          userId,
+          `Created staff account for ${cleanFullName} (${cleanCollegeId})`,
+          JSON.stringify({ collegeId: cleanCollegeId, fullName: cleanFullName, role, scopeType, scopeId, isActive }),
+        ]
+      );
+    });
 
     const list = await this.listStaff();
     return list.find((s) => s.id === userId)!;
   }
 
   /**
-   * Update staff member account, role, or active status.
+   * Update staff member login identifier, display name, contact email, role, or active status
+   * without breaking user ID ownership or historical audit trails.
    */
   async updateStaff(params: UpdateStaffParams): Promise<StaffMemberRecord> {
-    const { staffUserId, fullName, email, isActive, role, scopeType, scopeId, actorId } = params;
+    const { staffUserId, collegeId, fullName, email, isActive, role, scopeType, scopeId, actorId } = params;
 
-    const userCheck = await this.db.query(`SELECT * FROM users WHERE id = $1`, [staffUserId]);
-    if (userCheck.rows.length === 0) {
-      throw new Error('USER_NOT_FOUND: Staff user does not exist.');
-    }
-
-    // Guard Chief Warden account deactivation
-    const govRes = await this.db.query(`SELECT chief_warden_user_id FROM institutional_governance WHERE singleton_id = 1`);
-    if (govRes.rows[0]?.chief_warden_user_id === staffUserId && isActive === false) {
-      throw new Error('ILLEGAL_OPERATION: Active Chief Warden singleton cannot be deactivated. Handover office first.');
-    }
-
-    if (fullName || email || isActive !== undefined) {
-      const updates: string[] = [];
-      const values: any[] = [];
-
-      if (fullName) {
-        values.push(fullName);
-        updates.push(`full_name = $${values.length}`);
+    await this.db.transaction(async (client) => {
+      const userCheck = await client.query(`SELECT * FROM users WHERE id = $1 FOR UPDATE`, [staffUserId]);
+      if (userCheck.rows.length === 0) {
+        throw new Error('USER_NOT_FOUND: Staff user does not exist.');
       }
-      if (email) {
-        values.push(email);
-        updates.push(`email = $${values.length}`);
-      }
-      if (isActive !== undefined) {
-        values.push(isActive);
-        updates.push(`is_active = $${values.length}`);
+      const prevUser = userCheck.rows[0];
+
+      // Guard Chief Warden account deactivation
+      const govRes = await client.query(`SELECT chief_warden_user_id FROM institutional_governance WHERE singleton_id = 1`);
+      if (govRes.rows[0]?.chief_warden_user_id === staffUserId && isActive === false) {
+        throw new Error('ILLEGAL_OPERATION: Active Chief Warden singleton cannot be deactivated. Handover office first.');
       }
 
-      values.push(staffUserId);
-      await this.db.query(
-        `UPDATE users SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $${values.length}`,
-        values
-      );
-    }
+      const cleanCollegeId = collegeId !== undefined ? collegeId.trim().toUpperCase() : undefined;
+      const cleanEmail = email !== undefined ? email.trim().toLowerCase() : undefined;
+      const cleanFullName = fullName !== undefined ? fullName.trim() : undefined;
 
-    // Role update
-    if (role) {
-      const roleRes = await this.db.query(`SELECT id FROM roles WHERE name = $1`, [role]);
-      if (roleRes.rows.length > 0) {
-        const roleId = roleRes.rows[0].id;
-        await this.db.query(
-          `UPDATE user_roles
-           SET role_id = $1, scope_type = $2, scope_id = $3
-           WHERE user_id = $4`,
-          [roleId, scopeType || 'SYSTEM', scopeId || null, staffUserId]
+      if (cleanCollegeId !== undefined) {
+        if (!cleanCollegeId) {
+          throw new Error('INVALID_INPUT: Staff login identifier cannot be empty.');
+        }
+        const dupId = await client.query(
+          `SELECT id FROM users WHERE LOWER(college_id) = $1 AND id != $2`,
+          [cleanCollegeId.toLowerCase(), staffUserId]
+        );
+        if (dupId.rows.length > 0) {
+          throw new Error(`DUPLICATE_IDENTITY: Login identifier '${cleanCollegeId}' is already assigned to another account.`);
+        }
+      }
+
+      if (cleanEmail !== undefined) {
+        if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+          throw new Error('INVALID_EMAIL: A valid contact email address is required.');
+        }
+        const dupEmail = await client.query(
+          `SELECT id FROM users WHERE LOWER(email) = $1 AND id != $2`,
+          [cleanEmail, staffUserId]
+        );
+        if (dupEmail.rows.length > 0) {
+          throw new Error('DUPLICATE_IDENTITY: Contact email is already assigned to another account.');
+        }
+      }
+
+      if (cleanCollegeId || cleanFullName || cleanEmail || isActive !== undefined) {
+        const updates: string[] = [];
+        const values: any[] = [];
+
+        if (cleanCollegeId) {
+          values.push(cleanCollegeId);
+          updates.push(`college_id = $${values.length}`);
+        }
+        if (cleanFullName) {
+          values.push(cleanFullName);
+          updates.push(`full_name = $${values.length}`);
+        }
+        if (cleanEmail) {
+          values.push(cleanEmail);
+          updates.push(`email = $${values.length}`);
+        }
+        if (isActive !== undefined) {
+          values.push(isActive);
+          updates.push(`is_active = $${values.length}`);
+        }
+        if (cleanCollegeId || isActive === false || role) {
+          updates.push(`session_version = session_version + 1`);
+        }
+
+        values.push(staffUserId);
+        await client.query(
+          `UPDATE users SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $${values.length}`,
+          values
         );
       }
-    }
 
-    // Audit log
-    await this.db.query(
-      `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason, after_state)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [
-        `aud_${crypto.randomUUID()}`,
-        actorId,
-        'STAFF_UPDATED',
-        'USER',
-        staffUserId,
-        `Updated staff record for user ${staffUserId}`,
-        JSON.stringify({ fullName, email, isActive, role, scopeType, scopeId })
-      ]
-    );
+      // Role update
+      if (role) {
+        const roleRes = await client.query(`SELECT id FROM roles WHERE name = $1`, [role]);
+        if (roleRes.rows.length > 0) {
+          const roleId = roleRes.rows[0].id;
+          await client.query(
+            `UPDATE user_roles
+             SET role_id = $1, scope_type = $2, scope_id = $3
+             WHERE user_id = $4`,
+            [roleId, scopeType || 'SYSTEM', scopeId || null, staffUserId]
+          );
+        }
+      }
+
+      // Record immutable audit trail keeping original users.id ownership intact
+      await client.query(
+        `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason, before_state, after_state)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          `aud_${crypto.randomUUID()}`,
+          actorId,
+          'STAFF_UPDATED',
+          'USER',
+          staffUserId,
+          `Updated institutional staff account metadata for user ${staffUserId}`,
+          JSON.stringify({
+            collegeId: prevUser.college_id,
+            fullName: prevUser.full_name,
+            isActive: prevUser.is_active,
+          }),
+          JSON.stringify({
+            collegeId: cleanCollegeId ?? prevUser.college_id,
+            fullName: cleanFullName ?? prevUser.full_name,
+            isActive: isActive ?? prevUser.is_active,
+            emailUpdated: Boolean(cleanEmail && cleanEmail !== (prevUser.email || '').toLowerCase()),
+            role,
+            scopeType,
+            scopeId,
+          }),
+        ]
+      );
+    });
 
     const list = await this.listStaff();
     return list.find((s) => s.id === staffUserId)!;

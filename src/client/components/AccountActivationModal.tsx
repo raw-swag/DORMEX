@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { resolveApiUrl } from '../api/apiUrl.js';
+import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../context/AuthContext.js';
 import { 
   UserPlus, 
   KeyRound, 
@@ -14,15 +14,22 @@ import {
 } from 'lucide-react';
 
 interface AccountActivationModalProps {
+  initialToken?: string;
   onSuccess: () => void;
   onCancel: () => void;
 }
 
 export const AccountActivationModal: React.FC<AccountActivationModalProps> = ({
+  initialToken = '',
   onSuccess,
   onCancel,
 }) => {
-  const [tokenInput, setTokenInput] = useState('');
+  const [tokenInput, setTokenInput] = useState(initialToken);
+  useEffect(() => {
+    if (initialToken) {
+      setTokenInput(initialToken);
+    }
+  }, [initialToken]);
   const [passwordInput, setPasswordInput] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -51,11 +58,9 @@ export const AccountActivationModal: React.FC<AccountActivationModalProps> = ({
     setSuccessMessage(null);
 
     try {
-      const endpoint = resolveApiUrl('/api/auth/activate-account');
-      const res = await fetch(endpoint, {
+      const res = await apiFetch('/api/auth/activate-account', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: endpoint.startsWith('http') ? 'include' : 'same-origin',
         body: JSON.stringify({
           token: cleanToken,
           initialPassword: passwordInput,

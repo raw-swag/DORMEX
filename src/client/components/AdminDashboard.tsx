@@ -42,6 +42,7 @@ export const AdminDashboard: React.FC = () => {
   const { session } = useAuth();
   const [overview, setOverview] = useState<any>(null);
   const [cycles, setCycles] = useState<any[]>([]);
+  const [cycleThresholdDrafts, setCycleThresholdDrafts] = useState<Record<string, string>>({});
   const [rooms, setRooms] = useState<any[]>([]);
   const [floorMap, setFloorMap] = useState<any>(null);
   const [roomChangeRequests, setRoomChangeRequests] = useState<any[]>([]);
@@ -245,9 +246,18 @@ export const AdminDashboard: React.FC = () => {
     fetchActiveTurnTelemetry(cycleId);
     const interval = setInterval(() => {
       fetchActiveTurnTelemetry(cycleId);
+      loadData();
+      if (selectedFloorId) {
+        apiFetch(`/api/floors/${selectedFloorId}/rooms`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((rms) => {
+            if (Array.isArray(rms)) setRooms(rms);
+          })
+          .catch(() => {});
+      }
     }, 4000);
     return () => clearInterval(interval);
-  }, [session?.role, session?.userId]);
+  }, [session?.role, session?.userId, selectedFloorId]);
 
   const handleUpdateCycleStatus = async (cycleId: string, status: string) => {
     setActionMsg(null);
@@ -255,13 +265,38 @@ export const AdminDashboard: React.FC = () => {
       const res = await apiFetch(`/api/allocation-cycles/${cycleId}/status`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, waitingRoomThreshold: 30 }),
+        body: JSON.stringify({ status }),
       });
       if (!res.ok) throw new Error('Failed to update cycle status');
       setActionMsg({ type: 'success', text: `Pilot cycle status updated to ${status}!` });
       loadData();
     } catch (err: any) {
       setActionMsg({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleUpdateCycleThreshold = async (cycleId: string, currentThreshold: number) => {
+    setActionMsg(null);
+    const rawThreshold = cycleThresholdDrafts[cycleId] ?? String(currentThreshold);
+    const waitingRoomThreshold = Number(rawThreshold);
+    if (!Number.isInteger(waitingRoomThreshold) || waitingRoomThreshold < 1) {
+      setActionMsg({ type: 'error', text: 'Waiting-room threshold must be a positive whole number.' });
+      return;
+    }
+
+    try {
+      const res = await apiFetch(`/api/allocation-cycles/${cycleId}/status`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ waitingRoomThreshold }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || data.error || 'Failed to update waiting-room threshold');
+      setActionMsg({ type: 'success', text: `Waiting-room threshold updated to ${waitingRoomThreshold} per active pool.` });
+      setCycleThresholdDrafts((current) => ({ ...current, [cycleId]: String(waitingRoomThreshold) }));
+      loadData();
+    } catch (err: any) {
+      setActionMsg({ type: 'error', text: err.message || 'Failed to update waiting-room threshold' });
     }
   };
 
@@ -756,7 +791,9 @@ export const AdminDashboard: React.FC = () => {
                         </div>
                         <span className="text-xs text-[#44474D] dark:text-[#94A3B8]">
                           {hasTurn
-                            ? `${candidate?.department || 'Department Registered'} · Priority #${candidate?.priorityNumber || 1}`
+                            ? `${candidate?.department || 'Department Registered'} · ${
+                                candidate?.priorityNumber != null ? `Priority #${candidate.priorityNumber}` : 'Priority Pending'
+                              }`
                             : (isCycleActive ? 'Waiting for queue check' : 'Cycle must be explicitly started by Admin')}
                         </span>
                         <span className="text-xs text-[#016A62] dark:text-[#84D5CA] font-semibold mt-0.5">
@@ -907,9 +944,13 @@ export const AdminDashboard: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-[#DFE3E5]">
                 {filteredStudents.slice(0, 10).map((stu, idx) => {
-                  const rank = stu.assigned_priority || (idx + 1);
-                  const isTurnActive = rank === 1;
+                  const rank = stu.assigned_priority;
                   const isAllocated = Boolean(stu.allocated_seat_id);
+                  const isTurnActive =
+                    !isAllocated &&
+                    isCycleActive &&
+                    (activeCycleTelemetry?.candidate?.studentId === stu.id ||
+                      (!activeCycleTelemetry?.hasActiveTurn && stu.waiting_status === 'ACTIVE_TURN'));
 
                   return (
                     <tr
@@ -919,7 +960,7 @@ export const AdminDashboard: React.FC = () => {
                       }`}
                     >
                       <td className="py-3 px-4 font-mono font-bold text-[#07203C]">
-                        #{String(rank).padStart(2, '0')}
+                        {rank != null ? `#${String(rank).padStart(2, '0')}` : 'Pending'}
                       </td>
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-2.5">
@@ -1095,6 +1136,31 @@ export const AdminDashboard: React.FC = () => {
                   <div className="text-[11px] text-[#627084] space-y-0.5">
                     <div><strong>Turn Window:</strong> {c.turn_duration_seconds}s per student</div>
                     <div><strong>Waiting Threshold:</strong> {c.waiting_room_threshold} students</div>
+                    <div className="pt-2 space-y-1.5">
+                      <label htmlFor={`cycle-threshold-${c.id}`} className="block font-semibold">Threshold per active pool</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id={`cycle-threshold-${c.id}`}
+                          aria-label={`Waiting-room threshold for ${c.name}`}
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={cycleThresholdDrafts[c.id] ?? String(c.waiting_room_threshold ?? 45)}
+                          onChange={(event) => setCycleThresholdDrafts((current) => ({ ...current, [c.id]: event.target.value }))}
+                          disabled={c.status !== 'DRAFT'}
+                          className="w-24 rounded border border-[#D5DCDF] bg-white px-2 py-1 text-xs text-[#181C1E] disabled:opacity-50"
+                        />
+                        <button
+                          type="button"
+                          disabled={c.status !== 'DRAFT'}
+                          onClick={() => handleUpdateCycleThreshold(c.id, Number(c.waiting_room_threshold ?? 45))}
+                          className="px-2.5 py-1 rounded border border-[#A8D5C2] bg-[#E7F2ED] text-[#1E7B54] text-[10px] font-bold disabled:opacity-50"
+                        >
+                          Save threshold
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-[#74777E]">The threshold is checked separately in every active pool and cannot exceed the smallest active pool roster.</p>
+                    </div>
                     <div><strong>Late Grace:</strong> {c.late_grace_seconds}s (max {c.max_penalty_turns} turns)</div>
                   </div>
 

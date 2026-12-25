@@ -22,10 +22,10 @@ import {
   verifyRecoveryCode,
 } from './recoveryCodeService.js';
 import { DistributedRateLimiter } from './rateLimiter.js';
-import { EmailService, defaultEmailService } from './emailService.js';
+import { EmailService, defaultEmailService, getEmailDeliveryStatus, getEmailOutboxDeliveryMethod } from './emailService.js';
 import { getMfaPolicyForRole, isPrivilegedRole } from './policy.js';
 
-export type InternalDeliveryOutcome = 'EMAIL_SENT' | 'EMAIL_FAILED' | 'OFFICE_ASSISTANCE' | 'NO_ACCOUNT_MATCH';
+export type InternalDeliveryOutcome = 'EMAIL_SENT' | 'EMAIL_FAILED' | 'EMAIL_UNAVAILABLE' | 'OFFICE_ASSISTANCE' | 'NO_ACCOUNT_MATCH';
 
 export interface OutboxEmailMessage {
   to: string;
@@ -33,6 +33,7 @@ export interface OutboxEmailMessage {
   token: string;
   expiresAt: Date;
   deliveryMethod: 'EMAIL' | 'TEST_MAILER' | 'OFFICE_ASSISTANCE';
+  provider?: string;
   dispatchedAt: Date;
   purpose?: string;
 }
@@ -251,7 +252,7 @@ export class AuthService {
     );
 
     const genericNeutralMessage =
-      "If an eligible institutional account matches the supplied identifier, the password recovery request has been received. Follow the recovery instructions provided through your institution's approved process. For assistance, contact the Hostel Office Desk (OFF001).";
+      "If an eligible institutional account matches the supplied identifier, the password recovery request has been received. Follow the recovery instructions provided through your institution's approved process. For assistance, contact the Hostel Office Desk.";
 
     if (userRes.rows.length === 0 || !userRes.rows[0].is_active || userRes.rows.length > 1) {
       await executeDummyPasswordVerification();
@@ -288,16 +289,39 @@ export class AuthService {
       [auditId, user.id, user.id, `Password reset token requested from IP ${ipAddress || 'unknown'}`]
     );
 
-    const emailConfigured = !!(process.env.RESEND_API_KEY || (process.env.SMTP_HOST && process.env.SMTP_USER));
+    const emailConfigured = this.emailService.getConfigurationStatus().configured;
     let internalOutcome: InternalDeliveryOutcome = 'OFFICE_ASSISTANCE';
 
     if (emailConfigured && user.email) {
       try {
-        const deliveryResult = await this.emailService.sendPasswordResetToken(user.email, rawToken, user.college_id);
-        internalOutcome = deliveryResult.success ? 'EMAIL_SENT' : 'EMAIL_FAILED';
+        const baseUrl = (process.env.FRONTEND_ORIGIN || 'https://dormex-sit.vercel.app').replace(/\/+$/, '');
+        const resetUrl = `${baseUrl}/?mode=reset-password&token=${encodeURIComponent(rawToken)}`;
+        const deliveryResult = await this.emailService.sendPasswordResetToken(
+          user.email,
+          rawToken,
+          user.college_id,
+          resetUrl
+        );
+        const deliveryStatus = getEmailDeliveryStatus(deliveryResult);
+        internalOutcome = deliveryStatus === 'SENT'
+          ? 'EMAIL_SENT'
+          : deliveryStatus === 'UNAVAILABLE' ? 'EMAIL_UNAVAILABLE' : 'EMAIL_FAILED';
+        await this.recordEmailDeliveryLog({
+          recipientUserId: user.id,
+          recipientEmail: user.email,
+          studentUsn: user.college_id,
+          purpose: 'PASSWORD_RESET',
+          provider: deliveryResult.provider,
+          status: deliveryStatus === 'UNAVAILABLE' ? 'FAILED' : deliveryStatus,
+          providerMessageId: deliveryResult.messageId,
+          errorMessage: deliveryResult.error,
+          sentBy: user.id,
+        });
       } catch {
         internalOutcome = 'EMAIL_FAILED';
       }
+    } else if (!emailConfigured && user.email) {
+      internalOutcome = 'EMAIL_UNAVAILABLE';
     } else {
       internalOutcome = 'OFFICE_ASSISTANCE';
     }
@@ -310,7 +334,8 @@ export class AuthService {
         subject: 'Institutional Password Reset Token (' + user.college_id + ')',
         token: rawToken,
         expiresAt,
-        deliveryMethod: emailConfigured ? 'EMAIL' : 'TEST_MAILER',
+        deliveryMethod: getEmailOutboxDeliveryMethod(this.emailService.getActiveProviderName()),
+        provider: this.emailService.getActiveProviderName(),
         dispatchedAt: new Date(),
         purpose: 'PASSWORD_RESET',
       });
@@ -338,7 +363,7 @@ export class AuthService {
     const tokenHash = this.hashToken(rawToken.trim());
     const now = new Date();
 
-    return this.db.transaction(async (client) => {
+    const txResult = await this.db.transaction(async (client) => {
       const tokenRes = await client.query(
         `SELECT * FROM password_reset_tokens
          WHERE token_hash = $1 AND purpose = 'PASSWORD_RESET'
@@ -363,7 +388,7 @@ export class AuthService {
 
       // Verify that the user account is active and has not been retired
       const userRes = await client.query(
-        `SELECT id, is_active, password_hash FROM users WHERE id = $1 FOR UPDATE`,
+        `SELECT id, college_id, email, full_name, is_active, password_hash FROM users WHERE id = $1 FOR UPDATE`,
         [tokenRecord.user_id]
       );
       if (userRes.rows.length === 0) {
@@ -380,6 +405,7 @@ export class AuthService {
         `UPDATE users 
          SET password_hash = $1, 
              session_version = session_version + 1, 
+             must_change_password = FALSE,
              updated_at = CURRENT_TIMESTAMP 
          WHERE id = $2`,
         [newPasswordHash, tokenRecord.user_id]
@@ -398,10 +424,36 @@ export class AuthService {
       );
 
       return {
-        success: true,
-        message: 'Your password has been successfully updated. You may now log in with your new password.',
+        user,
+        response: {
+          success: true,
+          message: 'Your password has been successfully updated. You may now log in with your new password.',
+        },
       };
     });
+
+    if (txResult.user.email) {
+      try {
+        const delivery = await this.emailService.sendPasswordResetConfirmation(
+          txResult.user.email,
+          txResult.user.full_name || txResult.user.college_id,
+          txResult.user.college_id
+        );
+        await this.recordEmailDeliveryLog({
+          recipientUserId: txResult.user.id,
+          recipientEmail: txResult.user.email,
+          studentUsn: txResult.user.college_id,
+          purpose: 'PASSWORD_RESET_CONFIRMATION',
+          provider: delivery.provider,
+          status: delivery.success ? 'SENT' : 'FAILED',
+          providerMessageId: delivery.messageId,
+          errorMessage: delivery.error,
+          sentBy: txResult.user.id,
+        });
+      } catch {}
+    }
+
+    return txResult.response;
   }
 
   /**
@@ -418,7 +470,7 @@ export class AuthService {
     }
 
     const userRes = await this.db.query(
-      `SELECT id, college_id, email, full_name, is_active, password_hash
+      `SELECT id, college_id, email, full_name, is_active, activated_at, password_hash
        FROM users
        WHERE LOWER(college_id) = $1 OR LOWER(email) = $1`,
       [cleanId]
@@ -432,7 +484,16 @@ export class AuthService {
     }
 
     const user = userRes.rows[0];
-    if (!user.is_active) {
+    const isPendingActivationAccount =
+      !user.is_active &&
+      (user.password_hash?.startsWith('LOCKED_ACTIVATION_PENDING') ||
+        user.password_hash?.startsWith('LOCKED_INIT_PENDING') ||
+        user.password_hash?.startsWith('UNASSIGNED_'));
+    const isDecommissioned =
+      user.password_hash?.startsWith('RETIRED_') ||
+      user.password_hash?.startsWith('LOCKED_DECOMMISSIONED') ||
+      (!user.is_active && !isPendingActivationAccount);
+    if (isDecommissioned) {
       throw new Error('ACCOUNT_INACTIVE: Inactive accounts cannot be issued an activation voucher');
     }
 
@@ -525,8 +586,14 @@ export class AuthService {
         throw new Error('TOKEN_EXPIRED: Activation token has expired. Please contact the Hostel Office Desk.');
       }
 
+      // Lock users row first (compatible with both PostgreSQL outer-join rules and pg-mem)
+      await client.query(`SELECT id FROM users WHERE id = $1 FOR UPDATE`, [tokenRecord.user_id]);
+
       const userRes = await client.query(
-        `SELECT id, college_id, is_active, password_hash FROM users WHERE id = $1 FOR UPDATE`,
+        `SELECT u.id, u.college_id, u.email, u.full_name, u.is_active, u.activated_at, u.password_hash, st.account_status
+         FROM users u
+         LEFT JOIN students st ON u.id = st.user_id
+         WHERE u.id = $1`,
         [tokenRecord.user_id]
       );
 
@@ -535,7 +602,21 @@ export class AuthService {
       }
 
       const user = userRes.rows[0];
-      if (!user.is_active || (user.password_hash && user.password_hash.startsWith('RETIRED_'))) {
+      const isPendingActivation =
+        user.password_hash?.startsWith('LOCKED_ACTIVATION_PENDING') ||
+        user.password_hash?.startsWith('LOCKED_INIT_PENDING') ||
+        user.password_hash?.startsWith('UNASSIGNED_') ||
+        user.account_status === 'PENDING_ACTIVATION' ||
+        user.account_status === 'IMPORT_PENDING';
+
+      const isRetiredOrSuspended =
+        user.password_hash?.startsWith('RETIRED_') ||
+        user.password_hash?.startsWith('LOCKED_DECOMMISSIONED') ||
+        user.account_status === 'DEACTIVATED' ||
+        user.account_status === 'SUSPENDED' ||
+        (!user.is_active && !isPendingActivation && user.activated_at != null);
+
+      if (isRetiredOrSuspended || (!user.is_active && !isPendingActivation)) {
         throw new Error('ACCOUNT_INACTIVE: Deactivated or retired accounts cannot be activated');
       }
 
@@ -544,11 +625,24 @@ export class AuthService {
       await client.query(
         `UPDATE users 
          SET password_hash = $1, 
+             is_active = TRUE,
+             activated_at = COALESCE(activated_at, CURRENT_TIMESTAMP),
+             must_change_password = FALSE,
              session_version = session_version + 1, 
              updated_at = CURRENT_TIMESTAMP 
          WHERE id = $2`,
         [modernHash, user.id]
       );
+
+      try {
+        await client.query(
+          `UPDATE students
+           SET account_status = 'ACTIVE',
+               updated_at = CURRENT_TIMESTAMP
+           WHERE user_id = $1`,
+          [user.id]
+        );
+      } catch {}
 
       await client.query(
         `UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE id = $1`,
@@ -569,6 +663,143 @@ export class AuthService {
         collegeId: user.college_id,
       };
     });
+  }
+
+  /**
+   * Authenticated password change from user settings.
+   * Verifies current password, enforces strength policy, rejects password reuse,
+   * increments session_version to invalidate prior sessions, logs audit, and emails confirmation.
+   */
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{
+    success: boolean;
+    message: string;
+    newSessionVersion: number;
+    emailSent: boolean;
+  }> {
+    if (!currentPassword) {
+      throw new Error('CURRENT_PASSWORD_REQUIRED: Current password is required');
+    }
+    const pwCheck = validatePasswordStrength(newPassword);
+    if (!pwCheck.valid) {
+      throw new Error(`WEAK_PASSWORD: ${pwCheck.error}`);
+    }
+
+    const txRes = await this.db.transaction(async (client) => {
+      const userRes = await client.query(
+        `SELECT id, college_id, email, full_name, password_hash, is_active, session_version
+         FROM users WHERE id = $1 FOR UPDATE`,
+        [userId]
+      );
+      if (userRes.rows.length === 0) {
+        throw new Error('USER_NOT_FOUND: Institutional user account not found');
+      }
+      const user = userRes.rows[0];
+      if (!user.is_active || user.password_hash?.startsWith('RETIRED_')) {
+        throw new Error('ACCOUNT_INACTIVE: Deactivated or retired accounts cannot change password');
+      }
+
+      const currentMatch = await verifyPasswordAsync(currentPassword, user.password_hash);
+      if (!currentMatch.valid) {
+        throw new Error('INVALID_CURRENT_PASSWORD: Current password is incorrect');
+      }
+
+      const sameAsOld = await verifyPasswordAsync(newPassword, user.password_hash);
+      if (sameAsOld.valid) {
+        throw new Error('PASSWORD_UNCHANGED: New password must be different from your current password');
+      }
+
+      const newHash = await hashPasswordAsync(newPassword);
+      const nextVersion = Number(user.session_version || 1) + 1;
+
+      await client.query(
+        `UPDATE users
+         SET password_hash = $1,
+             session_version = $2,
+             must_change_password = FALSE,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $3`,
+        [newHash, nextVersion, userId]
+      );
+
+      const auditId = `aud_pwd_chg_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      await client.query(
+        `INSERT INTO audit_logs (id, actor_id, action, target_type, target_id, reason)
+         VALUES ($1, $2, 'PASSWORD_CHANGED', 'USER', $3, $4)`,
+        [auditId, userId, userId, 'Authenticated user changed password from Settings and rotated session_version']
+      );
+
+      return { user, nextVersion };
+    });
+
+    let emailSent = false;
+    if (txRes.user.email) {
+      try {
+        const delivery = await this.emailService.sendPasswordChangeConfirmation(
+          txRes.user.email,
+          txRes.user.full_name || txRes.user.college_id,
+          txRes.user.college_id
+        );
+        emailSent = delivery.success;
+        await this.recordEmailDeliveryLog({
+          recipientUserId: txRes.user.id,
+          recipientEmail: txRes.user.email,
+          studentUsn: txRes.user.college_id,
+          purpose: 'PASSWORD_CHANGE_CONFIRMATION',
+          provider: delivery.provider,
+          status: delivery.success ? 'SENT' : 'FAILED',
+          providerMessageId: delivery.messageId,
+          errorMessage: delivery.error,
+          sentBy: txRes.user.id,
+        });
+      } catch {}
+    }
+
+    return {
+      success: true,
+      message: 'Your password has been changed and all prior sessions were invalidated.',
+      newSessionVersion: txRes.nextVersion,
+      emailSent,
+    };
+  }
+
+  private async recordEmailDeliveryLog(entry: {
+    recipientUserId?: string;
+    recipientEmail: string;
+    studentUsn?: string;
+    purpose: string;
+    provider: string;
+    status: 'SENT' | 'FAILED' | 'PENDING';
+    providerMessageId?: string;
+    errorMessage?: string;
+    sentBy?: string;
+  }): Promise<void> {
+    try {
+      const logId = `eml_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      await this.db.query(
+        `INSERT INTO email_delivery_logs (
+          id, recipient_user_id, recipient_email, student_usn, purpose,
+          provider, status, provider_message_id, error_message, sent_by
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [
+          logId,
+          entry.recipientUserId || null,
+          entry.recipientEmail,
+          entry.studentUsn || null,
+          entry.purpose,
+          entry.provider,
+          entry.status,
+          entry.providerMessageId || null,
+          entry.errorMessage || null,
+          entry.sentBy || null,
+        ]
+      );
+    } catch {
+      // Non-blocking if running on minimal pre-065 unit fixture
+    }
   }
 
   // =========================================================================
@@ -961,7 +1192,8 @@ export class AuthService {
       subject: 'DORMEX — Your verification code',
       token: rawOtp,
       expiresAt,
-      deliveryMethod: 'EMAIL',
+      deliveryMethod: getEmailOutboxDeliveryMethod(deliveryRes.provider),
+      provider: deliveryRes.provider,
       dispatchedAt: new Date(),
       purpose: 'LOGIN_MFA_OTP',
     });
@@ -1182,7 +1414,8 @@ export class AuthService {
       subject: 'DORMEX — Your account recovery verification code',
       token: rawOtp,
       expiresAt,
-      deliveryMethod: 'EMAIL',
+      deliveryMethod: getEmailOutboxDeliveryMethod(deliveryRes.provider),
+      provider: deliveryRes.provider,
       dispatchedAt: new Date(),
       purpose: 'ACCOUNT_RECOVERY_OTP',
     });

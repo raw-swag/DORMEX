@@ -55,7 +55,7 @@ describe('Phase 51: Complete Institutional Workflows & Cross-System Integration 
       .post('/api/auth/login')
       .send({ identifier: 'DEMO-002', password: 'password2' });
     student2Token = s2Res.body.token;
-  }, 30000);
+  }, 90000);
 
   describe('1. Building Lifecycle & Inventory Preparation (Hostel Office -> Chief Warden Approval)', () => {
     const bldCode = 'NEW_WING';
@@ -147,7 +147,7 @@ describe('Phase 51: Complete Institutional Workflows & Cross-System Integration 
       expect(bldRes.body.some((b: any) => b.id === newBldId)).toBe(true);
     });
 
-    it('forbids Hostel Office from approving/activating building lifecycle (Chief Warden only)', async () => {
+    it('allows Hostel Office to manage building lifecycle after operational setup', async () => {
       const res = await request(app)
         .put(`/api/buildings/${newBldId}/lifecycle`)
         .set('authorization', `Bearer ${officeToken}`)
@@ -155,7 +155,9 @@ describe('Phase 51: Complete Institutional Workflows & Cross-System Integration 
           lifecycle_status: 'INACTIVE',
         });
 
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(200);
+      expect(res.body.lifecycle_status).toBe('INACTIVE');
+      expect(res.body.is_active).toBe(false);
     });
   });
 

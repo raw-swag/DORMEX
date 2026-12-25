@@ -171,7 +171,7 @@ describe('DORMEX Phase 4: Workflows, Onboarding, Roommates & Administration', ()
       expect(map[seatIds[0]].isIntent).toBe(true);
     });
 
-    it('requires recipient acceptance for roommate group coordination', async () => {
+    it('requires active turn and recipient acceptance for roommate group allocation', async () => {
       const groupsRes = await app.inject({
         method: 'GET',
         url: '/api/roommate-groups/student/prof_demo_002?cycleId=cyc_bvb_pilot_2026',
@@ -183,6 +183,7 @@ describe('DORMEX Phase 4: Workflows, Onboarding, Roommates & Administration', ()
       expect(groups.incoming.length).toBeGreaterThan(0);
 
       const targetGroup = groups.incoming[0];
+      // Without an active turn, accepting cannot bypass allocation turn rules and rolls back cleanly
       const respRes = await app.inject({
         method: 'POST',
         url: `/api/roommate-groups/${targetGroup.group_id}/respond`,
@@ -193,8 +194,16 @@ describe('DORMEX Phase 4: Workflows, Onboarding, Roommates & Administration', ()
         },
       });
 
-      expect(respRes.statusCode).toBe(200);
-      expect(respRes.json().status).toBe('ACCEPTED');
+      expect(respRes.statusCode).toBe(403);
+      expect(respRes.json().error).toMatch(/NOT_YOUR_TURN/);
+
+      // Membership must remain PENDING after rollback
+      const afterGroups = await app.inject({
+        method: 'GET',
+        url: '/api/roommate-groups/student/prof_demo_002?cycleId=cyc_bvb_pilot_2026',
+        headers: { 'x-user-id': 'usr_demo_002' },
+      });
+      expect(afterGroups.json().incoming[0].my_status).toBe('PENDING');
     });
   });
 
@@ -270,60 +279,82 @@ describe('DORMEX Phase 4: Workflows, Onboarding, Roommates & Administration', ()
   });
 
   describe('6. Critical Bug Regressions: Roommate Acceptance, Allocation Propagation & Admin Complaints Inbox', () => {
-    it('verifies that accepting a roommate invite updates membership without prematurely allocating a seat', async () => {
-      // Demo 1 creates roommate group for Room 204 inviting Demo 3 (Rank #3)
+    it('verifies that accepting a roommate invite during active turn atomically allocates distinct beds in the same room', async () => {
+      // Start cycle as Hostel Office and give Demo 4 (Rank #4) an active turn
+      await app.inject({
+        method: 'POST',
+        url: '/api/allocation-cycles/cyc_bvb_pilot_2026/start',
+        headers: { 'x-user-id': 'usr_office' },
+      });
+      const join4 = await app.inject({
+        method: 'POST',
+        url: '/api/allocation-cycles/cyc_bvb_pilot_2026/join',
+        headers: { 'x-user-id': 'usr_demo_004' },
+        payload: { studentProfileId: 'prof_demo_004' },
+      });
+      expect(join4.statusCode).toBe(200);
+      const poolId = join4.json().poolId;
+      await app.inject({
+        method: 'POST',
+        url: `/api/allocation-pools/${poolId}/advance`,
+      });
+
+      // Demo 4 creates roommate group for Room 204 inviting Demo 5 (Rank #5)
       const grpRes = await app.inject({
         method: 'POST',
         url: '/api/roommate-groups',
-        headers: { 'x-user-id': 'usr_demo_001' },
+        headers: { 'x-user-id': 'usr_demo_004' },
         payload: {
           cycleId: 'cyc_bvb_pilot_2026',
-          leaderStudentId: 'prof_demo_001',
+          leaderStudentId: 'prof_demo_004',
           roomId: 'rm_bvb_204',
-          peerPriorityNumbers: [3],
+          peerPriorityNumbers: [5],
         },
       });
       expect(grpRes.statusCode).toBe(201);
       const groupId = grpRes.json().groupId;
 
-      // Demo 3 accepts roommate invite
+      // Demo 5 accepts roommate invite
       const acceptRes = await app.inject({
         method: 'POST',
         url: `/api/roommate-groups/${groupId}/respond`,
-        headers: { 'x-user-id': 'usr_demo_003' },
+        headers: { 'x-user-id': 'usr_demo_005' },
         payload: {
-          studentProfileId: 'prof_demo_003',
+          studentProfileId: 'prof_demo_005',
           accept: true,
         },
       });
       expect(acceptRes.statusCode).toBe(200);
-      expect(acceptRes.json().status).toBe('ACCEPTED');
+      const acceptData = acceptRes.json();
+      expect(acceptData.status).toBe('ACCEPTED');
+      expect(acceptData.groupStatus).toBe('CONFIRMED');
+      expect(acceptData.leaderAllocation.seatId).not.toBe(acceptData.inviteeAllocation.seatId);
 
-      // Verify Demo 3 has NOT been allocated a seat simply by accepting the invitation
-      const demo3Prof = await app.inject({
+      // Verify both Demo 4 and Demo 5 now have persisted allocations in Room 204
+      const demo4Prof = await app.inject({
         method: 'GET',
-        url: '/api/students/prof_demo_003',
-        headers: { 'x-user-id': 'usr_demo_003' },
+        url: '/api/students/prof_demo_004',
+        headers: { 'x-user-id': 'usr_demo_004' },
       });
-      expect(demo3Prof.statusCode).toBe(200);
-      expect(demo3Prof.json().allocated_seat_id).toBeNull();
-
-      // Verify floor intent map shows room 204 seats as orange intent
-      const intentRes = await app.inject({
+      const demo5Prof = await app.inject({
         method: 'GET',
-        url: '/api/floors/flr_bvb_2/roommate-intent?cycleId=cyc_bvb_pilot_2026',
+        url: '/api/students/prof_demo_005',
+        headers: { 'x-user-id': 'usr_demo_005' },
       });
-      expect(intentRes.statusCode).toBe(200);
-      const intentMap = intentRes.json();
-      expect(intentMap['st_rm_bvb_204_A']?.isIntent).toBe(true);
+      expect(demo4Prof.statusCode).toBe(200);
+      expect(demo5Prof.statusCode).toBe(200);
+      expect(demo4Prof.json().allocated_room_number).toBe('204');
+      expect(demo5Prof.json().allocated_room_number).toBe('204');
+      expect(demo4Prof.json().allocated_seat_id).not.toBe(demo5Prof.json().allocated_seat_id);
 
-      // Verify seat state remains free on floor state (not red until confirmed allocation)
+      // Verify floor state reflects allocated seats as taken
       const floorStateRes = await app.inject({
         method: 'GET',
         url: '/api/floors/flr_bvb_2/state',
       });
       expect(floorStateRes.statusCode).toBe(200);
-      expect(floorStateRes.json()['st_rm_bvb_204_A']).toBe('free');
+      expect(floorStateRes.json()[acceptData.leaderAllocation.seatId]).toBe('taken');
+      expect(floorStateRes.json()[acceptData.inviteeAllocation.seatId]).toBe('taken');
     });
 
     it('verifies that student public and private complaints appear in the Admin Complaint Desk and maintain privacy', async () => {

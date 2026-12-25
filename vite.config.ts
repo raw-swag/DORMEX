@@ -87,6 +87,7 @@ export default defineConfig(({ mode }) => {
     test: {
       hookTimeout: 120000,
       testTimeout: 60000,
+      maxWorkers: 4,
     },
   };
 });

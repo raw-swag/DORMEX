@@ -23,7 +23,7 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
     it('successfully registers an institutional student with USN as PRIMARY KEY', async () => {
       const res = await request(app)
         .post('/api/institutional-students')
-        .set('x-user-id', 'usr_admin') // Chief Warden
+        .set('x-user-id', 'usr_office') // Hostel Office
         .send({
           usn: '1SI25CS001',
           full_name: 'Aditya Rao',
@@ -38,7 +38,7 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
       expect(res.body.student.usn).toBe('1SI25CS001');
       expect(res.body.student.admission_year).toBe(2025);
       expect(res.body.student.branch).toBe('CS');
-      expect(res.body.student.account_status).toBe('ACTIVE');
+      expect(res.body.student.account_status).toBe('PENDING_ACTIVATION');
 
       // Verify row in database
       const dbCheck = await db.query('SELECT * FROM students WHERE usn = $1', ['1SI25CS001']);
@@ -49,7 +49,7 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
     it('rejects invalid USN formats (must match 1SI<2-digit year><2-letter branch><3-digits>)', async () => {
       const res = await request(app)
         .post('/api/institutional-students')
-        .set('x-user-id', 'usr_admin')
+        .set('x-user-id', 'usr_office')
         .send({
           usn: 'INVALID_USN_999',
           full_name: 'Invalid Student',
@@ -63,7 +63,7 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
     it('rejects duplicate USN registration', async () => {
       const res = await request(app)
         .post('/api/institutional-students')
-        .set('x-user-id', 'usr_admin')
+        .set('x-user-id', 'usr_office')
         .send({
           usn: '1SI25CS001',
           full_name: 'Aditya Rao Duplicate',
@@ -74,7 +74,7 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
       expect(res.body.error).toContain('DUPLICATE_USN');
     });
 
-    it('forbids students from registering new students', async () => {
+    it('forbids students and non-office admins from registering new students', async () => {
       const res = await request(app)
         .post('/api/institutional-students')
         .set('x-user-id', 'usr_demo_001') // Student persona
@@ -85,6 +85,16 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
         });
 
       expect(res.status).toBe(403);
+
+      const chiefWardenRes = await request(app)
+        .post('/api/institutional-students')
+        .set('x-user-id', 'usr_admin') // Chief Warden cannot bypass Hostel Office restriction
+        .send({
+          usn: '1SI25EC002',
+          full_name: 'Rohan Sharma',
+          email: 'rohan.sharma@sit.edu',
+        });
+      expect(chiefWardenRes.status).toBe(403);
     });
   });
 
@@ -121,7 +131,7 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
 
       const res = await request(app)
         .post('/api/institutional-students/import-csv')
-        .set('x-user-id', 'usr_admin')
+        .set('x-user-id', 'usr_office')
         .send(rows);
 
       expect(res.status).toBe(200);
@@ -134,10 +144,23 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
   });
 
   describe('3. Yearwise Priority Table (student_year_priority) & Conflict Handling', () => {
-    it('assigns yearwise priority slot for student in a building', async () => {
-      const res = await request(app)
+    it('assigns yearwise priority slot for student in a building (HOSTEL_OFFICE only)', async () => {
+      // Chief Warden must be denied (HOSTEL_OFFICE exclusive)
+      const deniedRes = await request(app)
         .put('/api/institutional-students/1SI25CS001/year-priority')
         .set('x-user-id', 'usr_admin')
+        .send({
+          academicYear: 1,
+          assignedPriority: 1,
+          buildingId: 'bld_bvb',
+          semester: 1,
+          source: 'MANUAL',
+        });
+      expect(deniedRes.status).toBe(403);
+
+      const res = await request(app)
+        .put('/api/institutional-students/1SI25CS001/year-priority')
+        .set('x-user-id', 'usr_office')
         .send({
           academicYear: 1,
           assignedPriority: 1,
@@ -156,7 +179,7 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
       // 1SI25AI020 attempts to claim priority #1 in building 'bld_bvb' for academic year 1
       const res = await request(app)
         .put('/api/institutional-students/1SI25AI020/year-priority')
-        .set('x-user-id', 'usr_admin')
+        .set('x-user-id', 'usr_office')
         .send({
           academicYear: 1,
           assignedPriority: 1,
@@ -173,7 +196,7 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
 
       const res = await request(app)
         .put('/api/institutional-students/1SI25AI020/year-priority')
-        .set('x-user-id', 'usr_admin')
+        .set('x-user-id', 'usr_office')
         .send({
           academicYear: 1,
           assignedPriority: 1,
@@ -236,7 +259,7 @@ describe('Real Institutional Student Identity & Yearwise Priority Suite', () => 
       // First ensure student 1SI23CS099 exists in students table
       await request(app)
         .post('/api/institutional-students')
-        .set('x-user-id', 'usr_admin')
+        .set('x-user-id', 'usr_office')
         .send({
           usn: '1SI23CS099',
           full_name: 'Senior Proctor Assistant',

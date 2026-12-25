@@ -161,7 +161,7 @@ describe('Phase 52: Adversarial Integration, Authorization & Data Integrity Hard
       expect(revRes.body.error).toContain('FORBIDDEN');
     });
 
-    it('rejects Hostel Office attempting building lifecycle activation reserved for Chief Warden / Super Admin (Scenario 6)', async () => {
+    it('allows Hostel Office building lifecycle activation while preserving other platform boundaries (Scenario 6)', async () => {
       // Propose building as Hostel Office
       const propRes = await request(app)
         .post('/api/buildings')
@@ -181,8 +181,9 @@ describe('Phase 52: Adversarial Integration, Authorization & Data Integrity Hard
         .set('authorization', `Bearer ${hostelOfficeToken}`)
         .send({ lifecycle_status: 'ACTIVE', review_notes: 'Hostel office attempting activation' });
 
-      expect(actRes.status).toBe(403);
-      expect(actRes.body.error).toContain('FORBIDDEN');
+      expect(actRes.status).toBe(200);
+      expect(actRes.body.lifecycle_status).toBe('ACTIVE');
+      expect(actRes.body.is_active).toBe(true);
     });
   });
 

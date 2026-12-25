@@ -336,6 +336,34 @@ export const StudentAllocationView: React.FC<StudentAllocationViewProps> = ({ in
       if (rRes.ok) {
         setRoommateIntentMap(await rRes.json());
       }
+
+      // Sync roommate invitations and allocation state across devices in real time
+      if (session?.profileId) {
+        const gRes = await apiFetch(`/api/roommate-groups/student/${session.profileId}?cycleId=${cycleId}`);
+        if (gRes.ok) {
+          setMyRoommateGroups(await gRes.json());
+        }
+        if (!myAllocation) {
+          const allocRes = await apiFetch(`/api/students/${session.profileId}/allocation`);
+          if (allocRes.status === 200) {
+            const alloc = await allocRes.json();
+            if (alloc && alloc.seat_id) {
+              setMyAllocation({
+                allocationId: alloc.allocation_id || `alloc_${session.profileId}`,
+                seatId: alloc.seat_id,
+                roomNumber: alloc.room_number,
+                seatLabel: alloc.seat_label,
+                buildingName: alloc.building_name,
+                allocationStatus: alloc.allocation_status,
+                confirmedAt: alloc.confirmed_at,
+                cycleId: alloc.cycle_id,
+                resultsPublishedAt: alloc.results_published_at,
+              });
+              setActiveSession(null);
+            }
+          }
+        }
+      }
     } catch (e) {}
   };
 
@@ -695,6 +723,38 @@ export const StudentAllocationView: React.FC<StudentAllocationViewProps> = ({ in
         return;
       }
 
+      const targetRoomId = data.preferredRoomId;
+      const targetFloorId = data.floorId || floorId;
+      const targetCycleId = data.cycleId || cycleId;
+
+      if (data.inviteeAllocation?.seatId) {
+        setMyAllocation({
+          allocationId: data.inviteeAllocation.allocationId,
+          seatId: data.inviteeAllocation.seatId,
+          roomNumber: data.inviteeAllocation.roomNumber || data.roomNumber,
+          seatLabel: data.inviteeAllocation.seatLabel,
+          buildingName: data.buildingName,
+          allocationStatus: 'CURRENT',
+          confirmedAt: data.inviteeAllocation.confirmedAt,
+          cycleId: data.cycleId,
+        });
+        setActiveSession(null);
+        setShowRoommateConfirmModal(false);
+        setSuccessMsg(
+          `Roommate invitation accepted! Room ${data.roomNumber}, Seat ${data.inviteeAllocation.seatLabel} is confirmed.`
+        );
+        await fetchMyData();
+        await refreshStatus();
+        setAllocationModalDetails({
+          block: data.buildingName || '',
+          floor: data.floorNumber != null ? `Floor ${data.floorNumber}` : (floors.find((f: any) => f.id === targetFloorId)?.name || ''),
+          room: data.roomNumber || '',
+          seat: data.inviteeAllocation.seatLabel || '',
+        });
+        setShowAllocationSuccessModal(true);
+        return;
+      }
+
       setSuccessMsg('Roommate invitation accepted');
 
       // Immediately synchronize authoritative state: student profile, seat states, roommate intent
@@ -723,11 +783,6 @@ export const StudentAllocationView: React.FC<StudentAllocationViewProps> = ({ in
           return;
         }
       }
-
-      // Step A -> Step B: Immediately open Room Allocation Confirmation Dialog
-      const targetRoomId = data.preferredRoomId;
-      const targetFloorId = data.floorId || floorId;
-      const targetCycleId = data.cycleId || cycleId;
 
       // Ensure floor map for this room is loaded to obtain seat elements
       let activeFloorElements = floorMap?.elements || [];
@@ -1212,7 +1267,18 @@ export const StudentAllocationView: React.FC<StudentAllocationViewProps> = ({ in
         </div>
 
         {/* Clean right status pills */}
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex items-center flex-wrap gap-2 text-xs">
+          <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+            myProfile?.assigned_priority != null
+              ? 'bg-[#EBF3FC] dark:bg-[#0F2644] text-[#1D63B8] dark:text-[#60A5FA] border-[#B9D5F7] dark:border-[#1E3A5F]'
+              : 'bg-[#FAF4E6] dark:bg-[#2C210B] text-[#9C7A2E] dark:text-[#FBBF24] border-[#D4B779] dark:border-[#7A5B14]'
+          }`}>
+            {myProfile?.assigned_priority != null
+              ? `Priority #${myProfile.assigned_priority} · ${
+                  myProfile?.priority_status === 'PRIORITY_UPDATED' ? 'Priority Updated' : 'Priority Assigned'
+                }`
+              : 'Priority Pending'}
+          </span>
           <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
             termsStatus?.accepted
               ? 'bg-[#E7F2ED] dark:bg-[#0D2821] text-[#1E7B54] dark:text-[#84D5CA] border-[#A8D5C2] dark:border-[#1A5C47]'
@@ -1364,6 +1430,97 @@ export const StudentAllocationView: React.FC<StudentAllocationViewProps> = ({ in
             </div>
           )}
 
+          {/* Incoming & Outgoing Roommate Invitations (always visible regardless of floor map lock) */}
+          {myRoommateGroups.incoming?.length > 0 && (
+            <div className="p-4 bg-[#E7F2ED] dark:bg-[#0D2821] border border-[#A8D5C2] dark:border-[#1A5C47] rounded-xl space-y-2">
+              <div className="text-xs font-bold text-[#1E7B54] dark:text-[#84D5CA] flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#2C8279] dark:text-[#84D5CA]" />
+                Roommate Group Invitations ({myRoommateGroups.incoming.length})
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {myRoommateGroups.incoming.map((inc: any) => (
+                  <div key={inc.group_id} className="p-3 bg-white dark:bg-[#111F32] rounded-lg border border-[#A8D5C2] dark:border-[#293B52] flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-[#203653] dark:text-[#F8FAFC]">
+                        Room {inc.room_number} {inc.building_name ? `· ${inc.building_name}` : ''}
+                      </div>
+                      <div className="text-[11px] text-[#627084] dark:text-[#94A3B8]">
+                        Invited by: {inc.leader_name}{inc.floor_number != null ? ` · Floor ${inc.floor_number}` : ''}
+                      </div>
+                      {inc.assigned_seat_label && (
+                        <div className="text-[11px] font-bold text-[#1E7B54] dark:text-[#84D5CA] mt-0.5">
+                          Assigned Bed: Seat {inc.assigned_seat_label}
+                        </div>
+                      )}
+                    </div>
+                    {inc.my_status === 'PENDING' ? (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleRespondRoommateInvite(inc.group_id, true)}
+                          className="px-2.5 py-1 bg-[#2C8279] text-white rounded text-[11px] font-bold hover:bg-[#20635c]"
+                        >
+                          Accept
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRespondRoommateInvite(inc.group_id, false)}
+                          className="px-2.5 py-1 bg-[#F7F6F1] text-[#263345] border border-[#E2E6E8] rounded text-[11px] font-semibold hover:bg-slate-200"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] font-bold text-[#1E7B54] bg-[#E7F2ED] px-2 py-0.5 rounded shrink-0">
+                        {inc.my_status}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {myRoommateGroups.outgoing && (
+            <div className="p-4 bg-[#F0F4F6] dark:bg-[#0A1626] border border-[#DFE3E5] dark:border-[#293B52] rounded-xl space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <div className="font-bold text-[#203653] dark:text-[#F8FAFC] flex items-center gap-2">
+                  <Users className="w-4 h-4 text-[#1D63B8] dark:text-[#60A5FA]" />
+                  <span>
+                    Outgoing Roommate Proposal · Room {myRoommateGroups.outgoing.room_number}
+                    {myRoommateGroups.outgoing.building_name ? ` (${myRoommateGroups.outgoing.building_name})` : ''}
+                  </span>
+                </div>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-white dark:bg-[#111F32] border border-[#DFE3E5] dark:border-[#293B52] text-[#203653] dark:text-[#84D5CA]">
+                  {myRoommateGroups.outgoing.group_status}
+                </span>
+              </div>
+              {Array.isArray(myRoommateGroups.outgoing.members) && myRoommateGroups.outgoing.members.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {myRoommateGroups.outgoing.members.map((m: any) => (
+                    <div key={m.student_id} className="p-2.5 bg-white dark:bg-[#111F32] rounded-lg border border-[#E2E6E8] dark:border-[#293B52] flex items-center justify-between text-xs">
+                      <div>
+                        <span className="font-semibold text-[#203653] dark:text-[#F8FAFC]">{m.full_name}</span>
+                        <span className="text-[10px] text-[#627084] dark:text-[#94A3B8] ml-1.5 font-mono">
+                          Rank #{m.priority_number}{m.assigned_seat_label ? ` · Seat ${m.assigned_seat_label}` : ''}
+                        </span>
+                      </div>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                        m.status === 'ACCEPTED'
+                          ? 'bg-[#E7F2ED] text-[#1E7B54]'
+                          : m.status === 'PENDING'
+                          ? 'bg-[#FAF4E6] text-[#9C7A2E]'
+                          : 'bg-[#FDE8E8] text-[#C93B3B]'
+                      }`}>
+                        {m.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Gating: Only display Floor Map and Room Matrix if allocation has started AND student has entered allocation */}
           {!canViewMap ? (
             <div className="bg-white dark:bg-[#111F32] p-8 sm:p-12 rounded-xl border border-[#E2E6E8] dark:border-[#293B52] shadow-xs text-center space-y-4 transition-colors">
@@ -1472,46 +1629,6 @@ export const StudentAllocationView: React.FC<StudentAllocationViewProps> = ({ in
               </div>
             );
           })()}
-
-          {/* Incoming Roommate Invitations Alert (if any) */}
-          {myRoommateGroups.incoming.length > 0 && (
-            <div className="p-4 bg-[#E7F2ED] border border-[#A8D5C2] rounded-xl space-y-2">
-              <div className="text-xs font-bold text-[#1E7B54] flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#2C8279]" />
-                Pending Roommate Group Invitations ({myRoommateGroups.incoming.length})
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {myRoommateGroups.incoming.map((inc: any) => (
-                  <div key={inc.group_id} className="p-3 bg-white rounded-lg border border-[#A8D5C2] flex items-center justify-between text-xs">
-                    <div>
-                      <div className="font-bold text-[#203653]">Room {inc.room_number}</div>
-                      <div className="text-[11px] text-[#627084]">Invited by: {inc.leader_name}</div>
-                    </div>
-                    {inc.my_status === 'PENDING' ? (
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => handleRespondRoommateInvite(inc.group_id, true)}
-                          className="px-2.5 py-1 bg-[#2C8279] text-white rounded text-[11px] font-bold hover:bg-[#20635c]"
-                        >
-                          Accept
-                        </button>
-                        <button
-                          onClick={() => handleRespondRoommateInvite(inc.group_id, false)}
-                          className="px-2.5 py-1 bg-[#F7F6F1] text-[#263345] border border-[#E2E6E8] rounded text-[11px] font-semibold hover:bg-slate-200"
-                        >
-                          Decline
-                        </button>
-                      </div>
-                    ) : (
-                      <span className="text-[11px] font-bold text-[#1E7B54] bg-[#E7F2ED] px-2 py-0.5 rounded">
-                        {inc.my_status}
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
 
           {/* Master-Detail Layout: 70% Floor Map, 30% Room Inspector */}
           <div id="room-matrix-container" tabIndex={-1} className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start focus:outline-none">

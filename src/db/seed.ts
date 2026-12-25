@@ -253,7 +253,9 @@ Students who wish to request a room change must apply within the official 48-hou
       ['usr_student_4', 'prof_stu_4', 'USN202404', 'Ananya Iyer (Demo 4)', 'usr_demo_004', 'prof_demo_004'],
     ];
 
-    for (const [uid, pid, cid, name] of testAliases) {
+    for (let aliasIdx = 0; aliasIdx < testAliases.length; aliasIdx++) {
+      const [uid, pid, cid, name] = testAliases[aliasIdx];
+      const aliasPriority = 9001 + aliasIdx;
       await db.query(
         `INSERT INTO users (id, college_id, email, full_name, password_hash)
          VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`,
@@ -268,9 +270,9 @@ Students who wish to request a room change must apply within the official 48-hou
         `INSERT INTO student_profiles (
           id, user_id, college_id, full_name, academic_year, department, gender, quota_category, eligibility_status, assigned_priority, proctor_user_id,
           fee_status, fee_receipt_ref, fee_payment_timestamp, fee_verified_at, profile_submitted, profile_status
-        ) VALUES ($1, $2, $3, $4, 2, 'CSE', 'MALE', 'GENERAL', 'ELIGIBLE', NULL, 'usr_proctor_1', 'VERIFIED', 'FEE-ALIAS-1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE, 'COMPLETE')
-        ON CONFLICT (id) DO UPDATE SET eligibility_status = 'ELIGIBLE', fee_status = 'VERIFIED', profile_submitted = TRUE, profile_status = 'COMPLETE'`,
-        [pid, uid, cid, name]
+        ) VALUES ($1, $2, $3, $4, 2, 'CSE', 'MALE', 'GENERAL', 'ELIGIBLE', $5, 'usr_proctor_1', 'VERIFIED', 'FEE-ALIAS-1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, TRUE, 'COMPLETE')
+        ON CONFLICT (id) DO UPDATE SET eligibility_status = 'ELIGIBLE', assigned_priority = COALESCE(student_profiles.assigned_priority, EXCLUDED.assigned_priority), fee_status = 'VERIFIED', profile_submitted = TRUE, profile_status = 'COMPLETE'`,
+        [pid, uid, cid, name, aliasPriority]
       );
 
       // Seed terms acknowledgement for test alias
@@ -442,8 +444,9 @@ Students who wish to request a room change must apply within the official 48-hou
      VALUES ('st_rm_aryabhata_101_B', 'rm_aryabhata_101', 'B', 'ACTIVE') ON CONFLICT (id) DO NOTHING`
   );
 
-  // 7. Pilot Allocation Cycle (BVB Block Floor 2 Pilot)
-  // Threshold configured to 30 (pilot size) with staff manual early start capability
+  if (allowDemoSeed) {
+  // 7. Development/test-only pilot allocation fixtures. Production is blocked above,
+  // regardless of SEED_DEMO_DATA, so this threshold cannot update a live cycle.
   const cycleId = 'cyc_bvb_pilot_2026';
   await db.query(
     `INSERT INTO allocation_cycles (
@@ -474,6 +477,7 @@ Students who wish to request a room change must apply within the official 48-hou
     `INSERT INTO allocation_pools (id, cycle_id, name, quota_category, academic_year)
      VALUES ('pool_yr2_general', 'cyc_fall_2026', 'Year 2 General Pool', 'GENERAL', 2) ON CONFLICT (id) DO NOTHING`
   );
+  }
 
   if (allowDemoSeed) {
   // 8. Seed Baseline Complaints in BVB Block (Public Facility & Private Room)

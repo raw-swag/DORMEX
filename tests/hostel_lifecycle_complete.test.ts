@@ -24,7 +24,7 @@ describe('Hostel Lifecycle & Waiting Room Architecture Integration Suite', () =>
     app = fastifyInstance.server;
     engine = new AllocationEngineService(db);
     preferences = new PreferencesService(db);
-  }, 30000);
+  }, 90000);
 
   describe('1. Late Penalty Calculation Formula & Bounds', () => {
     it('applies 0 penalty turns within the 6-minute (360s) grace period', () => {

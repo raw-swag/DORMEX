@@ -17,6 +17,7 @@ import { WaitingRoomTelemetryService } from './allocation/telemetryService.js';
 import { FloorPlanService } from './inventory/floorPlan.js';
 import { StudentRegistryService } from './student/registry.js';
 import { InstitutionalStudentService } from './student/institutionalStudentService.js';
+import { InstitutionalImportService } from './student/importService.js';
 import { BuildingEligibilityService } from './student/buildingEligibilityService.js';
 import { PreferencesService } from './preferences/service.js';
 import { OperationsService } from './operations/service.js';
@@ -25,12 +26,16 @@ import { StudentAdmissionService } from './student/admissionService.js';
 import { MessMenuService } from './operations/messMenuService.js';
 import { AuthService } from './auth/service.js';
 import { GovernanceService } from './auth/governanceService.js';
-import { AuthActor, resolveAuthoritativeActor, can } from './auth/policy.js';
+import { AuthActor, resolveAuthoritativeActor, can, canAsync } from './auth/policy.js';
 import { ExecutiveService } from './executive/executiveService.js';
 import { DelegationService } from './executive/delegationService.js';
 import { DatabaseStudioService } from './executive/databaseStudioService.js';
+import { defaultEmailService } from './auth/emailService.js';
 
-export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
+export async function buildApp(
+  db?: DatabaseService,
+  options?: { emailProvider?: import('./auth/emailService.js').EmailServiceProvider }
+): Promise<FastifyInstance> {
   const isProd = process.env.NODE_ENV === 'production';
   const jwtSecret = process.env.JWT_SECRET;
   const cookieSecret = process.env.COOKIE_SECRET;
@@ -71,11 +76,22 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     });
   }
 
+  const isAllowedOrigin = (origin: string): boolean => {
+    if (serverConfig.isDevelopment || serverConfig.isTest) return true;
+    if (serverConfig.corsAllowedOrigins.includes(origin)) return true;
+    if (
+      serverConfig.isStaging &&
+      /^https:\/\/dormex-[a-z0-9-]+-saugat-rauniyars-projects\.vercel\.app$/.test(origin)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   await app.register(cors, {
     origin: (origin, cb) => {
       if (!origin) return cb(null, true);
-      if (serverConfig.isDevelopment || serverConfig.isTest) return cb(null, true);
-      if (serverConfig.corsAllowedOrigins.includes(origin)) {
+      if (isAllowedOrigin(origin)) {
         return cb(null, true);
       }
       return cb(new Error('CORS_POLICY_VIOLATION: Origin not allowed by CORS policy'), false);
@@ -83,10 +99,13 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     credentials: true,
   });
   await app.register(cookie, {
-    secret: serverConfig.auth.cookieSecret || 'dormex-cookie-fallback-secret-2026',
+    secret: serverConfig.auth.cookieSecret!,
   });
 
-  const effectiveJwtSecret = jwtSecret || 'dormex-super-secure-jwt-signing-key-2026';
+  const effectiveJwtSecret = jwtSecret || serverConfig.auth.jwtSecret;
+  if ((serverConfig.isProduction || serverConfig.isStaging) && (!effectiveJwtSecret || effectiveJwtSecret.length < 32)) {
+    throw new Error('FATAL_CONFIG_ERROR: Production and staging require a configured JWT_SECRET (>= 32 chars)');
+  }
   await app.register(fastifyJwt, {
     secret: effectiveJwtSecret,
   });
@@ -198,9 +217,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       try {
         const u = new URL(candidateHeader);
         const requestOrigin = `${u.protocol}//${u.host}`;
-        const approved = serverConfig.corsAllowedOrigins;
 
-        if (!approved.includes(requestOrigin)) {
+        if (!isAllowedOrigin(requestOrigin)) {
           return reply.code(403).send({
             error: 'CSRF_PROTECTION_VIOLATION: Cross-origin mutation request rejected',
           });
@@ -219,12 +237,19 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   const studentRegistry = new StudentRegistryService(database);
   const institutionalStudentService = new InstitutionalStudentService(database);
   const buildingEligibilityService = new BuildingEligibilityService(database);
-  const preferencesService = new PreferencesService(database);
+  const preferencesService = new PreferencesService(database, allocationEngine);
   const operationsService = new OperationsService(database);
   const notificationService = new NotificationService(database);
   const admissionService = new StudentAdmissionService(database);
   const messMenuService = new MessMenuService(database);
   const authService = new AuthService(database);
+  const institutionalImportService = new InstitutionalImportService(database, authService.getEmailService());
+  if (options?.emailProvider) {
+    if (serverConfig.isProduction) {
+      throw new Error('FATAL_CONFIG_ERROR: Custom email provider injection is forbidden in production');
+    }
+    authService.getEmailService().setActiveProvider(options.emailProvider);
+  }
   const governanceService = new GovernanceService(database);
   (app as any).governanceService = governanceService;
   const executiveService = new ExecutiveService(database);
@@ -352,14 +377,15 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     } catch (queryErr: any) {
       // Resilient fallback ONLY if the database specifically throws that relation "colleges" does not exist (e.g. pre-migration 063 schema):
       const errMsg = (queryErr?.message || '').toLowerCase();
-      const isMissingCollegesRelation = 
-        errMsg.includes('relation "colleges" does not exist') || 
+      const isMissingCollegesOrRef =
+        errMsg.includes('relation "colleges" does not exist') ||
         errMsg.includes('relation \\"colleges\\" does not exist') ||
+        errMsg.includes('college_ref_id') ||
         (errMsg.includes('colleges') && (errMsg.includes('does not exist') || errMsg.includes('no such table')));
 
-      if (isMissingCollegesRelation) {
+      if (isMissingCollegesOrRef) {
         userRes = await database.query(
-          `SELECT u.id, u.college_id, u.college_ref_id, u.full_name, u.session_version, u.is_active,
+          `SELECT u.id, u.college_id, NULL as college_ref_id, u.full_name, u.session_version, u.is_active,
                   TRUE as college_is_active,
                   r.name as role_name, ur.scope_type, ur.scope_id, sp.id as profile_id,
                   st.usn as student_usn,
@@ -529,6 +555,23 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     });
   });
 
+  const enforceAuthRateLimit = async (
+    prefix: string,
+    rawKey: string,
+    reply: any,
+    options: { maxAttempts?: number; windowSeconds?: number; lockoutSeconds?: number } = {}
+  ): Promise<boolean> => {
+    const res = await authService.getRateLimiter().checkAndIncrement(prefix, rawKey, options);
+    if (!res.allowed) {
+      reply.code(429).send({
+        error: 'RATE_LIMITED: Too many authentication attempts. Please try again later.',
+        retryAfter: res.blockedUntil ? res.blockedUntil.toISOString() : undefined,
+      });
+      return false;
+    }
+    return true;
+  };
+
   // Authentication & Session Endpoints
   app.post('/api/auth/login', async (req: any, reply) => {
     try {
@@ -539,6 +582,9 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       if (!cleanId) {
         return reply.code(400).send({ error: 'IDENTIFIER_REQUIRED: Institutional ID or email is required' });
       }
+
+      if (!(await enforceAuthRateLimit('login_id', cleanId, reply, { maxAttempts: 6, windowSeconds: 900, lockoutSeconds: 900 }))) return;
+      if (!(await enforceAuthRateLimit('login_ip', req.ip || 'unknown', reply, { maxAttempts: 40, windowSeconds: 900, lockoutSeconds: 900 }))) return;
 
       // Query authoritative users table first to evaluate existence, activation, and collisions
       const userLookupRes = await database.query(
@@ -563,8 +609,15 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
 
       const user = userLookupRes.rows[0];
       if (!user.is_active) {
+        const isPendingActivation =
+          user.password_hash?.startsWith('LOCKED_ACTIVATION_PENDING') ||
+          user.password_hash?.startsWith('LOCKED_INIT_PENDING') ||
+          user.password_hash?.startsWith('UNASSIGNED_');
         const { executeDummyPasswordVerification } = await import('./auth/passwordUtils.js');
         await executeDummyPasswordVerification();
+        if (isPendingActivation) {
+          return reply.code(401).send({ error: 'UNAUTHORIZED: Invalid credentials' });
+        }
         return reply.code(401).send({ error: 'UNAUTHORIZED: Account is deactivated' });
       }
 
@@ -588,6 +641,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       if (!valid) {
         return reply.code(401).send({ error: 'UNAUTHORIZED: Invalid credentials' });
       }
+      await authService.getRateLimiter().reset('login_id', cleanId);
 
       // Transparent upgrade of legacy scrypt hash to Argon2id with optimistic concurrency check
       if (needsRehash) {
@@ -774,9 +828,19 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       reply.setCookie('token', token, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
       });
+
+      let onboardingStatus: string | undefined;
+      let isOnboardingComplete: boolean | undefined;
+      if (userRoleName === 'STUDENT' && userProfileId) {
+        try {
+          const completeness = await institutionalStudentService.checkProfileCompleteness(userProfileId);
+          isOnboardingComplete = completeness.isComplete;
+          onboardingStatus = completeness.onboardingStatus;
+        } catch {}
+      }
 
       return reply.send({
         success: true,
@@ -789,6 +853,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
           scopeType: userScopeType,
           scopeId: userScopeId,
           profileId: userProfileId,
+          onboardingStatus,
+          isOnboardingComplete,
         },
       });
     } catch (err: any) {
@@ -799,6 +865,15 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   app.get('/api/auth/me', async (req: any, reply) => {
     try {
       const actor = await extractActor(req);
+      let onboardingStatus: string | undefined;
+      let isOnboardingComplete: boolean | undefined;
+      if (actor.role === 'STUDENT' && actor.student_profile_id) {
+        try {
+          const completeness = await institutionalStudentService.checkProfileCompleteness(actor.student_profile_id);
+          isOnboardingComplete = completeness.isComplete;
+          onboardingStatus = completeness.onboardingStatus;
+        } catch {}
+      }
       return reply.send({
         userId: actor.id,
         collegeId: actor.college_id,
@@ -810,9 +885,49 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         studentUsn: actor.student_usn || actor.college_id,
         activeAppointmentId: actor.active_appointment_id || null,
         activeAppointmentStatus: actor.active_appointment_status || null,
+        onboardingStatus,
+        isOnboardingComplete,
       });
     } catch (err: any) {
       return reply.code(401).send({ error: err.message });
+    }
+  });
+
+  app.post('/api/auth/change-password', async (req: any, reply) => {
+    try {
+      const actor = await extractActor(req);
+      const { currentPassword, newPassword } = (req.body || {}) as any;
+      const result = await authService.changePassword(actor.id, currentPassword, newPassword);
+
+      // Re-issue a fresh session token matching the new session_version for this device while revoking all older sessions
+      const refreshedToken = app.jwt.sign(
+        {
+          sub: actor.id,
+          ver: result.newSessionVersion,
+          role: actor.role,
+          college_id: actor.college_id,
+          student_profile_id: actor.student_profile_id || null,
+          mfa_level: actor.mfa_level || 'NONE',
+        },
+        { expiresIn: '24h' }
+      );
+      reply.setCookie('token', refreshedToken, {
+        path: '/',
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
+      });
+
+      return reply.send({
+        success: true,
+        message: result.message,
+        emailSent: result.emailSent,
+        token: refreshedToken,
+      });
+    } catch (err: any) {
+      const msg = err?.message || '';
+      const code = msg.startsWith('UNAUTHORIZED') ? 401 : msg.startsWith('FORBIDDEN') ? 403 : 400;
+      return reply.code(code).send({ error: msg });
     }
   });
 
@@ -831,7 +946,11 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
 
   app.post('/api/auth/forgot-password', async (req: any, reply) => {
     try {
+      if (!(await enforceAuthRateLimit('forgot_ip', req.ip || 'unknown', reply, { maxAttempts: 15, windowSeconds: 900, lockoutSeconds: 900 }))) return;
       const { identifier } = (req.body || {}) as any;
+      if (identifier && typeof identifier === 'string' && identifier.trim()) {
+        if (!(await enforceAuthRateLimit('forgot_id', identifier.trim().toLowerCase(), reply, { maxAttempts: 6, windowSeconds: 900, lockoutSeconds: 900 }))) return;
+      }
       const result = await authService.requestPasswordReset(identifier, req.ip);
       return reply.send(result);
     } catch (err: any) {
@@ -841,7 +960,11 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
 
   app.post('/api/auth/reset-password', async (req: any, reply) => {
     try {
+      if (!(await enforceAuthRateLimit('reset_ip', req.ip || 'unknown', reply, { maxAttempts: 15, windowSeconds: 900, lockoutSeconds: 900 }))) return;
       const { token, newPassword } = (req.body || {}) as any;
+      if (token && typeof token === 'string' && token.trim()) {
+        if (!(await enforceAuthRateLimit('reset_tok', authService.hashToken(token), reply, { maxAttempts: 6, windowSeconds: 900, lockoutSeconds: 900 }))) return;
+      }
       const result = await authService.resetPasswordWithToken(token, newPassword);
       return reply.send(result);
     } catch (err: any) {
@@ -851,7 +974,11 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
 
   app.post('/api/auth/activate-account', async (req: any, reply) => {
     try {
+      if (!(await enforceAuthRateLimit('activate_ip', req.ip || 'unknown', reply, { maxAttempts: 15, windowSeconds: 900, lockoutSeconds: 900 }))) return;
       const { token, initialPassword } = (req.body || {}) as any;
+      if (token && typeof token === 'string' && token.trim()) {
+        if (!(await enforceAuthRateLimit('activate_tok', authService.hashToken(token), reply, { maxAttempts: 6, windowSeconds: 900, lockoutSeconds: 900 }))) return;
+      }
       const result = await authService.activateAccountWithToken(token, initialPassword);
       return reply.send(result);
     } catch (err: any) {
@@ -862,14 +989,15 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   app.post('/api/auth/issue-activation-voucher', async (req: any, reply) => {
     try {
       const actor = await extractActor(req);
-      if (!['HOSTEL_OFFICE', 'SUPER_ADMIN', 'CHIEF_WARDEN'].includes(actor.role)) {
-        return reply.code(403).send({ error: 'FORBIDDEN: Only hostel administration can issue activation vouchers' });
+      const canCreateStudent = await canAsync(actor, 'student.create', database);
+      if (!canCreateStudent) {
+        return reply.code(403).send({ error: 'FORBIDDEN: Only an authorized HOSTEL_OFFICE account can issue activation vouchers' });
       }
       const { identifier } = (req.body || {}) as any;
       const result = await authService.issueActivationVoucher(identifier, actor.id, req.ip);
       return reply.send(result);
     } catch (err: any) {
-      return reply.code(400).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -911,8 +1039,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       reply.setCookie('token', elevatedToken, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
       });
 
       return reply.send({ ...result, token: elevatedToken });
@@ -1017,8 +1145,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       reply.setCookie('token', token, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
       });
 
       return reply.send({
@@ -1076,8 +1204,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       reply.setCookie('token', elevatedToken, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
       });
 
       return reply.send({
@@ -1150,8 +1278,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       reply.setCookie('token', restrictedRecoveryToken, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
         maxAge: 15 * 60, // 15 minutes
       });
 
@@ -1208,8 +1336,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       reply.setCookie('token', restrictedToken, {
         path: '/',
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production',
+        sameSite: (process.env.NODE_ENV === 'production' || process.env.DORMEX_APP_ENV === 'staging' || process.env.DORMEX_APP_ENV === 'production') ? ('none' as const) : ('lax' as const),
         maxAge: 15 * 60,
       });
 
@@ -1388,11 +1516,25 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   app.put('/api/students/:id/priority', async (req: any, reply) => {
     try {
       const actor = await extractActor(req);
-      const { priority } = req.body as any;
-      await studentRegistry.updatePriority(req.params.id, priority, actor);
-      return reply.send({ success: true, message: 'Student priority updated successfully' });
+      const { priority, reason, buildingId } = (req.body || {}) as any;
+      const result = await studentRegistry.updatePriority(req.params.id, priority, actor, { reason, buildingId });
+      return reply.send({ success: true, ...result, message: 'Student priority updated successfully' });
     } catch (err: any) {
-      return reply.code(err.message?.startsWith('FORBIDDEN') ? 403 : 400).send({ error: err.message });
+      const msg = err?.message || '';
+      const code = msg.startsWith('UNAUTHORIZED') ? 401 : msg.startsWith('FORBIDDEN') ? 403 : msg.startsWith('NOT_FOUND') ? 404 : msg.startsWith('PRIORITY_CONFLICT') ? 409 : 400;
+      return reply.code(code).send({ error: msg });
+    }
+  });
+
+  app.get('/api/students/:id/priority-history', async (req: any, reply) => {
+    try {
+      const actor = await extractActor(req);
+      const history = await studentRegistry.getPriorityHistory(req.params.id, actor);
+      return reply.send(history);
+    } catch (err: any) {
+      const msg = err?.message || '';
+      const code = msg.startsWith('UNAUTHORIZED') ? 401 : msg.startsWith('FORBIDDEN') ? 403 : msg.startsWith('NOT_FOUND') ? 404 : 400;
+      return reply.code(code).send({ error: msg });
     }
   });
 
@@ -1411,10 +1553,99 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   app.post('/api/institutional-students', async (req: any, reply) => {
     try {
       const actor = await extractActor(req);
-      const student = await institutionalStudentService.registerStudent(req.body, actor);
-      return reply.code(201).send(student);
+      const body = (req.body || {}) as any;
+      const studentResult = await institutionalStudentService.registerStudent(body, actor);
+      let emailDelivery: { attempted: boolean; sent: boolean; status: 'NOT_ATTEMPTED' | 'SENT' | 'FAILED' | 'UNAVAILABLE'; provider?: string; error?: string } = {
+        attempted: false,
+        sent: false,
+        status: 'NOT_ATTEMPTED',
+      };
+      if (body.sendActivationEmail === true) {
+        const delivery = await institutionalImportService.resendActivationEmail(
+          studentResult.student.usn,
+          actor,
+          body.appBaseUrl
+        );
+        emailDelivery = { attempted: true, sent: delivery.sent, status: delivery.status, provider: delivery.provider, error: delivery.error };
+      }
+      return reply.code(201).send({
+        ...studentResult,
+        emailDelivery,
+      });
     } catch (err: any) {
-      return reply.code(err.message?.startsWith('FORBIDDEN') ? 403 : 400).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
+    }
+  });
+
+  app.get('/api/institutional-students/imports', async (req: any, reply) => {
+    try {
+      const actor = await extractActor(req);
+      const status = await institutionalImportService.getImportAndDeliveryStatus(actor);
+      return reply.send(status);
+    } catch (err: any) {
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
+    }
+  });
+
+  app.post('/api/institutional-students/import-preview', async (req: any, reply) => {
+    try {
+      const actor = await extractActor(req);
+      const body = (req.body || {}) as any;
+      const xlsxBuffer = body.fileBase64 ? Buffer.from(String(body.fileBase64), 'base64') : undefined;
+      const preview = await institutionalImportService.buildImportPreview(
+        {
+          sourceFilename: body.filename || 'student_import_upload',
+          xlsxBuffer,
+          csvText: body.csvText,
+          rows: Array.isArray(body.rows) ? body.rows : undefined,
+          excludedUsns: Array.isArray(body.excludedUsns) ? body.excludedUsns : undefined,
+          manualReviewUsns: body.manualReviewUsns,
+          persistBatch: body.persistBatch !== false,
+        },
+        actor
+      );
+      return reply.send(preview);
+    } catch (err: any) {
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
+    }
+  });
+
+  app.post('/api/institutional-students/import-approve', async (req: any, reply) => {
+    try {
+      const actor = await extractActor(req);
+      const body = (req.body || {}) as any;
+      const result = await institutionalImportService.approveAndImportBatch(
+        {
+          batchId: body.batchId,
+          rows: Array.isArray(body.rows) ? body.rows : undefined,
+          sourceFilename: body.sourceFilename,
+          excludedUsns: Array.isArray(body.excludedUsns) ? body.excludedUsns : undefined,
+          manualReviewUsns: body.manualReviewUsns,
+          sendActivationEmails: body.sendActivationEmails !== false,
+          appBaseUrl: body.appBaseUrl,
+        },
+        actor
+      );
+      return reply.send(result);
+    } catch (err: any) {
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
+    }
+  });
+
+  app.post('/api/institutional-students/:usn/resend-activation', async (req: any, reply) => {
+    try {
+      const actor = await extractActor(req);
+      if (!(await enforceAuthRateLimit('resend_act_ip', req.ip || 'unknown', reply, { maxAttempts: 20, windowSeconds: 300, lockoutSeconds: 300 }))) return;
+      if (!(await enforceAuthRateLimit('resend_act', `${actor.id}:${String(req.params.usn || '').trim().toLowerCase()}`, reply, { maxAttempts: 6, windowSeconds: 300, lockoutSeconds: 300 }))) return;
+      const body = (req.body || {}) as any;
+      const res = await institutionalImportService.resendActivationEmail(
+        req.params.usn,
+        actor,
+        body.appBaseUrl
+      );
+      return reply.send(res);
+    } catch (err: any) {
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -1425,7 +1656,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       if (!student) return reply.code(404).send({ error: 'Student record not found' });
       return reply.send(student);
     } catch (err: any) {
-      return reply.code(err.message?.startsWith('FORBIDDEN') ? 403 : 400).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -1436,7 +1667,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       const report = await institutionalStudentService.importStudentsCsv(rows, actor);
       return reply.send(report);
     } catch (err: any) {
-      return reply.code(err.message?.startsWith('FORBIDDEN') ? 403 : 400).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -1617,8 +1848,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   app.put('/api/buildings/:id/lifecycle', async (req: any, reply) => {
     try {
       const actor = await extractActor(req);
-      if (!['SUPER_ADMIN', 'CHIEF_WARDEN'].includes(actor.role)) {
-        return reply.code(403).send({ error: 'FORBIDDEN: Only Chief Warden or Super Admin can approve/activate buildings' });
+      if (!['HOSTEL_OFFICE', 'SUPER_ADMIN', 'CHIEF_WARDEN'].includes(actor.role)) {
+        return reply.code(403).send({ error: 'FORBIDDEN: Insufficient permissions to manage building lifecycle' });
       }
 
       const { lifecycle_status, review_notes } = req.body || {};
@@ -1982,6 +2213,80 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         return reply.code(403).send({ error: 'FORBIDDEN: Insufficient permissions to manage allocation cycle status' });
       }
       const { status, waitingRoomThreshold } = req.body as any;
+      const cycleRes = await database.query(
+        `SELECT id, status, config_frozen_at, waiting_room_threshold FROM allocation_cycles WHERE id = $1`,
+        [req.params.id]
+      );
+      if (cycleRes.rows.length === 0) {
+        return reply.code(404).send({ error: 'CYCLE_NOT_FOUND: Allocation cycle was not found' });
+      }
+
+      if (waitingRoomThreshold !== undefined || (status === 'READY' && cycleRes.rows[0].status === 'DRAFT')) {
+        const thresholdToValidate = waitingRoomThreshold ?? Number(cycleRes.rows[0].waiting_room_threshold);
+        if (!Number.isInteger(thresholdToValidate) || thresholdToValidate < 1) {
+          return reply.code(400).send({ error: 'INVALID_WAITING_ROOM_THRESHOLD: Must be a positive whole number' });
+        }
+        if (waitingRoomThreshold !== undefined && (cycleRes.rows[0].config_frozen_at || cycleRes.rows[0].status !== 'DRAFT')) {
+          return reply.code(409).send({ error: 'CYCLE_THRESHOLD_LOCKED: Threshold can only be changed before the allocation cycle starts' });
+        }
+
+        const latestTermsRes = await database.query(
+          `SELECT version FROM terms_documents WHERE is_published = TRUE ORDER BY version DESC LIMIT 1`
+        );
+        const requiredTermsVersion = latestTermsRes.rows[0]?.version ?? null;
+        const poolRosterRes = await database.query(
+          `SELECT p.id AS pool_id, sp.id AS student_profile_id,
+                  sp.eligibility_status, sp.profile_submitted, sp.profile_status,
+                  sp.assigned_priority, u.is_active AS user_is_active,
+                  st.usn AS institutional_student_usn, st.account_status,
+                  syp.assigned_priority AS yearwise_priority, ta.id AS terms_acknowledgement_id
+           FROM allocation_pools p
+           JOIN allocation_cycles ac ON ac.id = p.cycle_id
+           LEFT JOIN student_profiles sp
+             ON sp.academic_year = p.academic_year
+            AND sp.quota_category = p.quota_category
+            AND (sp.college_ref_id = ac.college_ref_id OR (sp.college_ref_id IS NULL AND ac.college_ref_id IS NULL))
+           LEFT JOIN users u ON u.id = sp.user_id
+           LEFT JOIN students st ON st.usn = sp.college_id OR st.user_id = sp.user_id
+           LEFT JOIN student_year_priority syp
+             ON (syp.student_usn = st.usn OR syp.student_usn = sp.college_id)
+            AND syp.academic_year = sp.academic_year
+           LEFT JOIN terms_acknowledgements ta
+             ON ta.student_id = sp.id AND ta.terms_version = $2
+           WHERE p.cycle_id = $1 AND p.is_active = TRUE
+           ORDER BY p.id`,
+          [req.params.id, requiredTermsVersion]
+        );
+        const eligibleRosterByPool = new Map<string, Set<string>>();
+        for (const row of poolRosterRes.rows as any[]) {
+          if (!eligibleRosterByPool.has(row.pool_id)) eligibleRosterByPool.set(row.pool_id, new Set<string>());
+          if (!row.student_profile_id
+            || row.eligibility_status !== 'ELIGIBLE'
+            || row.profile_submitted !== true
+            || row.profile_status === 'INCOMPLETE'
+            || row.user_is_active !== true
+            || (row.institutional_student_usn && row.account_status !== 'ACTIVE')
+            || (requiredTermsVersion !== null && !row.terms_acknowledgement_id)) continue;
+          const priority = Number(row.yearwise_priority) || Number(row.assigned_priority);
+          if (!Number.isInteger(Number(priority)) || Number(priority) < 1) continue;
+          eligibleRosterByPool.get(row.pool_id)!.add(row.student_profile_id);
+        }
+        if (eligibleRosterByPool.size === 0) {
+          return reply.code(400).send({ error: 'NO_ACTIVE_ALLOCATION_POOLS: Configure at least one active pool before setting the threshold' });
+        }
+        const smallestPoolRoster = Math.min(...[...eligibleRosterByPool.values()].map((roster) => roster.size));
+        if (thresholdToValidate > smallestPoolRoster) {
+          return reply.code(400).send({
+            error: 'WAITING_ROOM_THRESHOLD_EXCEEDS_POOL_ROSTER',
+            message: `Threshold cannot exceed the smallest active pool roster (${smallestPoolRoster}). The threshold is enforced independently for each active pool.`,
+            maximum: smallestPoolRoster,
+          });
+        }
+      }
+
+      if (!status && waitingRoomThreshold === undefined) {
+        return reply.code(400).send({ error: 'CYCLE_UPDATE_REQUIRED: Provide a status or waitingRoomThreshold' });
+      }
       if (status) {
         if (['READY', 'SIMULATING'].includes(status)) {
           // Architectural guarantee: Validate disjoint seat inventories across active pools
@@ -2018,7 +2323,11 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       if (waitingRoomThreshold !== undefined) {
         await database.query(`UPDATE allocation_cycles SET waiting_room_threshold = $1 WHERE id = $2`, [waitingRoomThreshold, req.params.id]);
       }
-      return reply.send({ success: true, message: `Cycle updated to ${status} successfully` });
+      return reply.send({
+        success: true,
+        message: status ? `Cycle updated to ${status} successfully` : 'Cycle waiting-room threshold updated successfully',
+        ...(waitingRoomThreshold !== undefined ? { waitingRoomThreshold } : {}),
+      });
     } catch (err: any) {
       return reply.code(400).send({ error: err.message });
     }
@@ -2343,8 +2652,12 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
   app.post('/api/allocation-cycles/:id/join', async (req: any, reply) => {
     try {
       const actor = await extractActor(req);
-      const { studentProfileId } = req.body as any;
-      const res = await allocationEngine.joinWaitingRoom(req.params.id, studentProfileId, actor);
+      const body = (req.body || {}) as any;
+      const targetProfileId = body.studentProfileId || actor.student_profile_id;
+      const res = await allocationEngine.joinWaitingRoom(req.params.id, targetProfileId, actor);
+      if (process.env.NODE_ENV !== 'test' && res.poolId) {
+        await allocationEngine.advancePoolTurn(res.poolId).catch(() => {});
+      }
       return reply.send(res);
     } catch (err: any) {
             const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
@@ -2624,8 +2937,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       const completeness = await institutionalStudentService.checkProfileCompleteness(req.params.id);
       return reply.send(completeness);
     } catch (err: any) {
-      const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
-      return reply.code(code).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -2639,8 +2951,22 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       );
       return reply.send(result);
     } catch (err: any) {
-      const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
-      return reply.code(code).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
+    }
+  });
+
+  app.put('/api/students/:id/onboarding-correction', async (req: any, reply) => {
+    try {
+      const actor = await extractActor(req);
+      const { reason } = (req.body || {}) as any;
+      const result = await institutionalStudentService.flagOnboardingCorrection(
+        req.params.id,
+        reason,
+        actor
+      );
+      return reply.send(result);
+    } catch (err: any) {
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -2724,21 +3050,40 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
     try {
       const actor = await extractActor(req);
       const { studentProfileId, accept } = req.body as any;
-      const res = await preferencesService.respondToRoommateInvite(req.params.id, studentProfileId, accept, actor);
+      const targetStudentId = studentProfileId || actor.student_profile_id;
+      const res = await preferencesService.respondToRoommateInvite(req.params.id, targetStudentId, Boolean(accept), actor);
       return reply.send(res);
     } catch (err: any) {
-            const code = err.message?.startsWith('FORBIDDEN') ? 403 : 400;
-      return reply.code(code).send({ error: err.message });
+      const msg = err.message || '';
+      let code = 400;
+      if (msg.startsWith('UNAUTHORIZED')) code = 401;
+      else if (msg.startsWith('FORBIDDEN') || msg.startsWith('NOT_YOUR_TURN')) code = 403;
+      else if (msg.startsWith('NOT_FOUND')) code = 404;
+      else if (
+        msg.startsWith('SEAT_UNAVAILABLE') ||
+        msg.startsWith('ALLOCATION_ALREADY_EXISTS') ||
+        msg.startsWith('INSUFFICIENT_BEDS') ||
+        msg.startsWith('INVITE_NOT_PENDING') ||
+        msg.startsWith('INVITE_UNAVAILABLE') ||
+        msg.startsWith('DUPLICATE_INVITATION')
+      ) {
+        code = 409;
+      }
+      return reply.code(code).send({ error: msg });
     }
   });
 
   app.get('/api/roommate-groups/student/:id', async (req: any, reply) => {
     try {
+      const actor = await extractActor(req);
+      if (actor.role === 'STUDENT' && actor.student_profile_id !== req.params.id) {
+        return reply.code(403).send({ error: 'FORBIDDEN: Students can only view their own roommate invitations' });
+      }
       const cycleId = req.query?.cycleId || 'cyc_bvb_pilot_2026';
       const groups = await preferencesService.getStudentRoommateGroups(req.params.id, cycleId);
       return reply.send(groups);
     } catch (err: any) {
-      return reply.code(400).send({ error: err.message });
+      return reply.code(resolveErrorStatusCode(err)).send({ error: err.message });
     }
   });
 
@@ -3130,10 +3475,13 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
         });
       }
 
+      if (!(await enforceAuthRateLimit('exec_login_ip', req.ip || 'unknown', reply, { maxAttempts: 10, windowSeconds: 900, lockoutSeconds: 900 }))) return;
+
       const { username, password } = (req.body || {}) as any;
       if (!username || !password || typeof username !== 'string' || typeof password !== 'string') {
         return reply.code(400).send({ error: 'MANDATORY_FIELDS: Executive username and password are required.' });
       }
+      if (!(await enforceAuthRateLimit('exec_login_id', username.trim().toLowerCase(), reply, { maxAttempts: 6, windowSeconds: 900, lockoutSeconds: 900 }))) return;
 
       const userMatch =
         username.trim().length === cfg.username.length &&
@@ -3153,6 +3501,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
           error: 'INVALID_CREDENTIALS: Invalid Platform Executive credentials. Institutional operators must sign in via the standard portal.',
         });
       }
+      await authService.getRateLimiter().reset('exec_login_ip', req.ip || 'unknown');
+      await authService.getRateLimiter().reset('exec_login_id', username.trim().toLowerCase());
 
       const token = app.jwt.sign(
         {
@@ -3388,6 +3738,7 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       const mfaKeyConfigured = Boolean(
         process.env.MFA_ENCRYPTION_KEY_V1 || process.env.MFA_ENCRYPTION_SECRET
       );
+      const emailProvider = defaultEmailService.getConfigurationStatus();
 
       return reply.send({
         success: true,
@@ -3397,7 +3748,8 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
           databaseSsl: serverConfig.database.isSsl,
           autoMigrate: serverConfig.database.autoMigrate,
           autoSeed: serverConfig.database.autoSeed,
-          resendConfigured: Boolean(process.env.RESEND_API_KEY && !process.env.RESEND_API_KEY.includes('your_')),
+          emailProvider: emailProvider.provider,
+          emailProviderConfigured: emailProvider.configured,
           smtpConfigured: serverConfig.smtp.isConfigured,
           mfaEncryptionConfigured: mfaKeyConfigured,
           allowedOriginsCount: serverConfig.corsAllowedOrigins.length,
@@ -3453,9 +3805,10 @@ export async function buildApp(db?: DatabaseService): Promise<FastifyInstance> {
       const actor = await requireChiefWarden(req, reply);
       if (!actor) return;
       const staffUserId = req.params.id;
-      const { fullName, email, isActive, role, scopeType, scopeId } = (req.body || {}) as any;
+      const { collegeId, fullName, email, isActive, role, scopeType, scopeId } = (req.body || {}) as any;
       const updated = await executiveService.updateStaff({
         staffUserId,
+        collegeId,
         fullName,
         email,
         isActive,

@@ -46,64 +46,73 @@ export class DistributedRateLimiter {
     const lockoutSeconds = options.lockoutSeconds ?? 900;
 
     try {
-      const now = new Date();
-      const currentIso = now.toISOString();
-      // Query existing record to calculate transition
-      const existingRes = await this.db.query(
-        `SELECT attempts, window_start_at, blocked_until FROM auth_rate_limits WHERE key_hash = $1`,
-        [keyHash]
-      );
+      return await this.db.transaction(async (client) => {
+        const now = new Date();
+        const currentIso = now.toISOString();
+        // Ensure row exists atomically so first-request SELECT ... FOR UPDATE locks a real row
+        await client.query(
+          `INSERT INTO auth_rate_limits (key_hash, attempts, window_start_at, blocked_until, updated_at)
+           VALUES ($1, 0, $2, NULL, $2)
+           ON CONFLICT (key_hash) DO NOTHING`,
+          [keyHash, currentIso]
+        );
+        // Query existing record with row lock to serialize concurrent attempts
+        const existingRes = await client.query(
+          `SELECT attempts, window_start_at, blocked_until FROM auth_rate_limits WHERE key_hash = $1 FOR UPDATE`,
+          [keyHash]
+        );
 
-      let attempts = 1;
-      let windowStartAt = currentIso;
-      let blockedUntil: Date | undefined = undefined;
+        let attempts = 1;
+        let windowStartAt = currentIso;
+        let blockedUntil: Date | undefined = undefined;
 
-      if (existingRes.rows.length > 0) {
-        const row = existingRes.rows[0];
-        if (row.blocked_until && new Date(row.blocked_until) > now) {
-          return {
-            allowed: false,
-            attempts: Number(row.attempts),
-            remaining: 0,
-            blockedUntil: new Date(row.blocked_until),
-          };
+        if (existingRes.rows.length > 0) {
+          const row = existingRes.rows[0];
+          if (row.blocked_until && new Date(row.blocked_until) > now) {
+            return {
+              allowed: false,
+              attempts: Number(row.attempts),
+              remaining: 0,
+              blockedUntil: new Date(row.blocked_until),
+            };
+          }
+
+          const winStart = new Date(row.window_start_at);
+          if (winStart.getTime() < Date.now() - windowSeconds * 1000) {
+            attempts = 1;
+            windowStartAt = currentIso;
+          } else {
+            attempts = Number(row.attempts) + 1;
+            windowStartAt = winStart.toISOString();
+          }
         }
 
-        const winStart = new Date(row.window_start_at);
-        if (winStart.getTime() < Date.now() - windowSeconds * 1000) {
-          attempts = 1;
-          windowStartAt = currentIso;
-        } else {
-          attempts = Number(row.attempts) + 1;
-          windowStartAt = winStart.toISOString();
+        if (attempts >= maxAttempts) {
+          blockedUntil = new Date(Date.now() + lockoutSeconds * 1000);
         }
-      }
 
-      if (attempts >= maxAttempts) {
-        blockedUntil = new Date(Date.now() + lockoutSeconds * 1000);
-      }
+        const blockedUntilIso = blockedUntil ? blockedUntil.toISOString() : null;
 
-      const blockedUntilIso = blockedUntil ? blockedUntil.toISOString() : null;
+        await client.query(
+          `INSERT INTO auth_rate_limits (key_hash, attempts, window_start_at, blocked_until, updated_at)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (key_hash) DO UPDATE
+           SET attempts = EXCLUDED.attempts,
+               window_start_at = EXCLUDED.window_start_at,
+               blocked_until = EXCLUDED.blocked_until,
+               updated_at = EXCLUDED.updated_at`,
+          [keyHash, attempts, windowStartAt, blockedUntilIso, currentIso]
+        );
 
-      await this.db.query(
-        `INSERT INTO auth_rate_limits (key_hash, attempts, window_start_at, blocked_until, updated_at)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (key_hash) DO UPDATE
-         SET attempts = EXCLUDED.attempts,
-             window_start_at = EXCLUDED.window_start_at,
-             blocked_until = EXCLUDED.blocked_until,
-             updated_at = EXCLUDED.updated_at`,
-        [keyHash, attempts, windowStartAt, blockedUntilIso, currentIso]
-      );
+        const allowed = attempts < maxAttempts && !blockedUntil;
 
-      const allowed = attempts < maxAttempts && !blockedUntil;
-
-      return {
-        allowed,
-        attempts,
-        remaining: Math.max(0, maxAttempts - attempts),
-        blockedUntil,
-      };
+        return {
+          allowed,
+          attempts,
+          remaining: Math.max(0, maxAttempts - attempts),
+          blockedUntil,
+        };
+      });
     } catch (err: any) {
       // Fail closed on database errors for security
       throw new Error(`RATE_LIMIT_ERROR: Security rate-check failed (${err.message})`);

@@ -194,6 +194,12 @@ export function resolveApiUrl(path: string): string {
   const base = getApiBaseUrl();
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
 
+  // In deployed Vercel Preview (staging), use same-origin /api/... so the Vercel
+  // serverless proxy forwards requests to staging Render and cookies remain first-party.
+  if (getAppEnv() === 'staging' && isDeployedCloudBuild()) {
+    return cleanPath;
+  }
+
   if (!base) {
     return cleanPath;
   }
