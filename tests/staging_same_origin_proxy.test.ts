@@ -3,21 +3,47 @@ import { resolveProxyTarget, resolveUpstreamPath, rewriteSetCookieForProxy } fro
 import { resolveApiUrl } from '../src/client/api/apiUrl.js';
 
 describe('Staging Same-Origin Vercel API Proxy & Isolation', () => {
-  it('routes Vercel Preview (staging) exclusively to the staging Render API', () => {
+  it('routes Vercel Preview (staging) exclusively to an isolated staging Render API', () => {
     const target = resolveProxyTarget({
       VERCEL_ENV: 'preview',
       VITE_APP_ENV: 'staging',
-      VITE_API_BASE_URL: 'https://dormex-api-staging.onrender.com',
+      VITE_API_BASE_URL: 'https://dormex-api-preview.onrender.com',
+    });
+    expect(target).toBe('https://dormex-api-preview.onrender.com');
+  });
+
+  it('routes Vercel Production to PRODUCTION_API_BASE_URL when valid and HTTPS', () => {
+    const target = resolveProxyTarget({
+      VERCEL_ENV: 'production',
+      VITE_APP_ENV: 'production',
+      PRODUCTION_API_BASE_URL: 'https://dormex-api-staging.onrender.com/',
     });
     expect(target).toBe('https://dormex-api-staging.onrender.com');
   });
 
-  it('routes Vercel Production to the production Render API', () => {
-    const target = resolveProxyTarget({
-      VERCEL_ENV: 'production',
-      VITE_APP_ENV: 'production',
-    });
-    expect(target).toBe('https://dormex-api.onrender.com');
+  it('fails closed in Production if PRODUCTION_API_BASE_URL is missing, non-HTTPS, or disallowed', () => {
+    expect(() =>
+      resolveProxyTarget({
+        VERCEL_ENV: 'production',
+        VITE_APP_ENV: 'production',
+      })
+    ).toThrow(/PRODUCTION_PROXY_CONFIG_ERROR/);
+
+    expect(() =>
+      resolveProxyTarget({
+        VERCEL_ENV: 'production',
+        VITE_APP_ENV: 'production',
+        PRODUCTION_API_BASE_URL: 'http://dormex-api-staging.onrender.com',
+      })
+    ).toThrow(/PRODUCTION_PROXY_CONFIG_ERROR/);
+
+    expect(() =>
+      resolveProxyTarget({
+        VERCEL_ENV: 'production',
+        VITE_APP_ENV: 'production',
+        PRODUCTION_API_BASE_URL: 'https://dormex-api.onrender.com',
+      })
+    ).toThrow(/PRODUCTION_PROXY_CONFIG_ERROR/);
   });
 
   it('fails closed if staging target is missing or points to production', () => {

@@ -2,9 +2,14 @@ import type { IncomingMessage, ServerResponse } from 'http';
 
 const KNOWN_PRODUCTION_HOSTS = [
   'dormex-api.onrender.com',
+  'dormex-api-staging.onrender.com',
   'dormex-api-s4qq.onrender.com',
   'dormex.sit.ac.in',
   'dormex-api.sit.ac.in',
+];
+
+const ALLOWED_PRODUCTION_HOSTS = [
+  'dormex-api-staging.onrender.com',
 ];
 
 export function resolveProxyTarget(env: Record<string, string | undefined>): string {
@@ -24,7 +29,23 @@ export function resolveProxyTarget(env: Record<string, string | undefined>): str
   }
 
   if (vercelEnv === 'production' || appEnv === 'production') {
-    return 'https://dormex-api.onrender.com';
+    const raw = (env.PRODUCTION_API_BASE_URL || '').trim().replace(/\/+$/, '');
+    if (!raw) {
+      throw new Error('PRODUCTION_PROXY_CONFIG_ERROR: Missing PRODUCTION_API_BASE_URL');
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new Error('PRODUCTION_PROXY_CONFIG_ERROR: Invalid PRODUCTION_API_BASE_URL');
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('PRODUCTION_PROXY_CONFIG_ERROR: PRODUCTION_API_BASE_URL must use HTTPS');
+    }
+    if (!ALLOWED_PRODUCTION_HOSTS.includes(parsed.hostname.toLowerCase())) {
+      throw new Error(`PRODUCTION_PROXY_CONFIG_ERROR: Disallowed production API host ${parsed.hostname}`);
+    }
+    return raw;
   }
 
   throw new Error('PROXY_CONFIG_ERROR: Unrecognized deployment environment');

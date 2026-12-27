@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Updated `api/proxy.ts` (`resolveProxyTarget`) so Vercel Production reads `PRODUCTION_API_BASE_URL` (requiring `https:` and allowlisted host `dormex-api-staging.onrender.com`) and fails closed when missing, invalid, non-HTTPS, or disallowed, while adding `dormex-api-staging.onrender.com` to `KNOWN_PRODUCTION_HOSTS` for Preview isolation (`tests/staging_same_origin_proxy.test.ts`).
 - Corrected email provider selection and reporting so SMTP, Resend, in-memory test delivery, and unavailable configuration are identified accurately across delivery logs, API responses, and operator views. Standardized SMTP authentication on `SMTP_PASS` and added explicit SMTP sender settings.
 - Forwarded `/health` and `/readyz` through the existing Vercel proxy while preserving same-origin cookie handling and API routing.
 - Added pre-cycle waiting-room threshold configuration with roster bounds and locked-cycle protection; retained the existing allocation enforcement behavior.
@@ -18,8 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - Added regression coverage for the approved Hostel Office operational permission boundary; static role capabilities are unchanged and the building lifecycle route now includes the existing HOSTEL_OFFICE role.
+- Enabled system-scoped `SUPER_ADMIN` institutional sessions with `executive.access` permission (enforcing live role, active status, session version, and MFA step-up via `extractActor`) to access `/api/executive/*` alongside `PLATFORM_EXECUTIVE`, added a `Return to Portal` navigation control in `ExecutivePortalShell` (`src/client/App.tsx`), and updated regression coverage (`tests/executive_colleges_management.test.ts`, `tests/executive_command_centre.test.ts`).
 
 ### Added
+- Redesigned `README.md` as the public product and developer overview, with repository screenshots/design references, a Mermaid architecture diagram, roles and workflows, setup/configuration guidance, and deployment/environment caveats.
+- Reworked `DORMEX_PROJECT_CONTEXT.md` into a durable AI/developer handover covering the merged release identity, feature-branch state, source architecture, data model, workflows, security, deployment evidence, read-only Neon `dormex-staging-rehearsal` readiness audit, and controlled recovery preparation.
+- Added `scripts/staging-import-18-students.ts` for controlled staging-only 2025 cohort import against `dormex_staging` (`dormex_staging_runtime_v2`).
+- Added a data-safe institutional cutover plan covering staging-to-main tree comparison, exact Render and Vercel configuration, migration and backup gates, Preview isolation, rollback boundaries, and owner decisions.
+
+### Documentation and release coordination
+- Recorded that Vercel Production serves the merged `97febd7` release while the updated `api/proxy.ts` now requires `PRODUCTION_API_BASE_URL` (replacing the legacy `dormex-api.onrender.com` default).
+- Documented the Vercel Production aliases, Render service status, Neon `dormex-staging-rehearsal` schema/role audit (15/15 migrations applied, `dormex_staging_runtime_v2` verified), and remaining cutover blockers (credential rotation, Neon snapshot, `pg_dump`/`pg_restore` rehearsal, and SMTP relay allowlist verification).
+- Recorded a credential exposure incident without retaining the value; owner rotation is recommended.
 - **Institutional Staff Reconciliation, Strict Hostel-Office-Only Priority Assignment & Priority-Pending Allocation Safeguards (`src/auth/institutionalAccountsService.ts`, `src/auth/policy.ts`, `src/student/registry.ts`, `src/student/institutionalStudentService.ts`, `src/allocation/engine.ts`, `src/client/components/`)**:
   - Added idempotent institutional staff provisioning/reconciliation (`InstitutionalAccountsService`, `scripts/provision-institutional-accounts.ts`, `PUT /api/executive/staff/:id`) supporting activation-pending setup and updates to login identifier, display name, and contact email while preserving original `users.id` ownership, `audit_logs` history, and confidentiality (zero staff emails exposed in client bundles, student APIs, or logs).
   - Restricted `student.edit_priority` permission strictly to `HOSTEL_OFFICE` (removing it from `CHIEF_WARDEN` and `SUPER_ADMIN` static permissions while retaining dynamic delegation support via `canAsync`), returning HTTP `403` for all other roles across single priority updates, yearwise priority routes, and bulk admission creation.

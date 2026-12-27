@@ -1,7 +1,17 @@
 # DORMEX Implementation Status & Technical Decisions
 
-Last Updated: 2026-12-25
+Last Updated: 2026-12-27
 Repository Status: Active Development (Modular Monolith)
+
+## Release handover note (2026-12-27)
+- Reworked [`DORMEX_PROJECT_CONTEXT.md`](../DORMEX_PROJECT_CONTEXT.md) as the durable source and release handover, distinguishing merged `main` (`97febd7`) from the `feat/dormex-production-engineering-baseline` branch (`3d8cffe` + `23987c9` and subsequent proxy, Executive Console, and Neon audit updates).
+- Updated [`api/proxy.ts`](../api/proxy.ts) so Vercel Production reads server-side `PRODUCTION_API_BASE_URL` (requiring `https:` and allowlisted host `dormex-api-staging.onrender.com`) and fails closed otherwise, removing the hardcoded `https://dormex-api.onrender.com` fallback; added `dormex-api-staging.onrender.com` to `KNOWN_PRODUCTION_HOSTS` for Preview isolation (`tests/staging_same_origin_proxy.test.ts`).
+- Completed read-only Neon `dormex-staging-rehearsal` (`dormex_staging`) readiness audit: confirmed `15/15` migration manifests (`054`–`065`) applied, `0` schema mismatches across 56 checks, `dormex_staging_runtime_v2` active with least-privilege table grants, and `0` demo users; remaining cutover blockers are rotating the exposed `dormex_staging_runtime_v2` credential and executing a pre-cutover Neon snapshot + `pg_dump`/`pg_restore` rehearsal.
+- Enabled `/api/executive/*` (`src/app.ts`) and `ExecutivePortalShell` (`src/client/App.tsx`) to accept either `PLATFORM_EXECUTIVE` or a system-scoped `SUPER_ADMIN` session with `executive.access` (enforcing live role, active status, session version, and MFA step-up via `extractActor`), with updated regression coverage in `tests/executive_colleges_management.test.ts` and `tests/executive_command_centre.test.ts`.
+- Read-only dashboard evidence earlier noted Vercel Production serving `97febd7` on `dormex-sit.vercel.app` and `dormex-three.vercel.app`, legacy `dormex-api` on `main` with auto-deploy disabled, and an unmasked database URL exposure on Render (value omitted; rotation tracked in `DORMEX_PROJECT_CONTEXT.md`).
+- Current source applies the staging recipient allowlist in the Resend adapter, not the SMTP adapter; verify relay restrictions before any staging SMTP send.
+- Final production cutover gates remain documented in [`DORMEX_PROJECT_CONTEXT.md`](../DORMEX_PROJECT_CONTEXT.md): credential rotation, Neon snapshot + verified backup/restore rehearsal, production-safe Render settings, Vercel Production `PRODUCTION_API_BASE_URL` configuration, and isolated Preview routing.
+- Historical phase notes below describe decisions at the time they were recorded. For current permissions, use `src/auth/policy.ts`; in particular, the older statement below that priority assignment was removed from `SUPER_ADMIN` is superseded by the current policy map.
 
 ## 1. System Architecture & Stack
 - **MVP Stabilization (2026-12-25)**: Implemented accurate SMTP/Resend/test provider reporting and `SMTP_PASS` configuration, same-origin Vercel health/readiness forwarding, and pre-start allocation-cycle waiting-room threshold configuration bounded by each active pool's queue-entry-eligible roster (active accounts, eligibility, completed profile, accepted current terms, and assigned priority). Thresholds are checked again when a DRAFT cycle moves to READY. The legacy threshold-30 allocation cycle and related demo pools are created or updated only by the nonproduction demo seed. Added regression coverage for Hostel Office operational permissions without changing the role policy. Final verification passed: 86/86 test files, 767/767 tests, TypeScript typecheck, server production build, and client production build. No production configuration, data, or deployment was changed.

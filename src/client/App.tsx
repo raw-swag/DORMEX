@@ -90,7 +90,7 @@ const ExecutivePortalShell: React.FC = () => {
           <div className="bg-[#0D1B2E] text-white border-b border-slate-800 px-6 py-3 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <span className="px-2 py-0.5 text-[10px] font-mono font-bold uppercase bg-[#2C8279] rounded">
-                PLATFORM EXECUTIVE
+                {executive.role === 'SUPER_ADMIN' ? 'SUPER ADMIN' : 'PLATFORM EXECUTIVE'}
               </span>
               <span className="text-xs font-semibold text-slate-200">{executive.username}</span>
             </div>
@@ -101,13 +101,23 @@ const ExecutivePortalShell: React.FC = () => {
               >
                 Institutional Portal &rarr;
               </a>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="text-xs font-semibold px-3 py-1 rounded bg-rose-600/90 hover:bg-rose-600 text-white cursor-pointer"
-              >
-                Sign Out
-              </button>
+              {executive.role === 'SUPER_ADMIN' ? (
+                <button
+                  type="button"
+                  onClick={() => { window.location.href = '/'; }}
+                  className="text-xs font-semibold px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white cursor-pointer"
+                >
+                  Return to Portal
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="text-xs font-semibold px-3 py-1 rounded bg-rose-600/90 hover:bg-rose-600 text-white cursor-pointer"
+                >
+                  Sign Out
+                </button>
+              )}
             </div>
           </div>
           <div className="max-w-7xl mx-auto p-4 sm:p-6">
