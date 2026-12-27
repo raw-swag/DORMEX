@@ -11,6 +11,7 @@ Repository Status: Active Development (Modular Monolith)
 - Read-only dashboard evidence earlier noted Vercel Production serving `97febd7` on `dormex-sit.vercel.app` and `dormex-three.vercel.app`, legacy `dormex-api` on `main` with auto-deploy disabled, and an unmasked database URL exposure on Render (value omitted; rotation tracked in `DORMEX_PROJECT_CONTEXT.md`).
 - Current source applies the staging recipient allowlist in the Resend adapter, not the SMTP adapter; verify relay restrictions before any staging SMTP send.
 - Final production cutover gates remain documented in [`DORMEX_PROJECT_CONTEXT.md`](../DORMEX_PROJECT_CONTEXT.md): credential rotation, Neon snapshot + verified backup/restore rehearsal, production-safe Render settings, Vercel Production `PRODUCTION_API_BASE_URL` configuration, and isolated Preview routing.
+- Updated [`README.md`](../README.md) to reflect the `PRODUCTION_API_BASE_URL` fail-closed proxy contract, `/executive` portal access, module layout, npm scripts, configuration variables, Neon readiness audit summary, and documentation links.
 - Historical phase notes below describe decisions at the time they were recorded. For current permissions, use `src/auth/policy.ts`; in particular, the older statement below that priority assignment was removed from `SUPER_ADMIN` is superseded by the current policy map.
 
 ## 1. System Architecture & Stack

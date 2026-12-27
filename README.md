@@ -1,231 +1,273 @@
-# DORMEX — Modern Institutional College Hostel Management & Allocation Platform
+<div align="center">
+  <img src="public/assets/brand-logo-primary-transparent.png" alt="DORMEX — Hostel Allocation Platform" width="420" />
 
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue.svg?logo=typescript)](https://www.typescriptlang.org/)
-[![Fastify](https://img.shields.io/badge/Fastify-5.x-black.svg?logo=fastify)](https://www.fastify.io/)
-[![React](https://img.shields.io/badge/React-19-61DAFB.svg?logo=react)](https://react.dev/)
-[![TailwindCSS](https://img.shields.io/badge/TailwindCSS-3.4-38B2AC.svg?logo=tailwind-css)](https://tailwindcss.com/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Authoritative-336791.svg?logo=postgresql)](https://www.postgresql.org/)
-[![License](https://img.shields.io/badge/License-ISC-green.svg)](#license)
+  <h1>DORMEX</h1>
+  <p><strong>Clear queues. Better hostel operations.</strong></p>
+  <p>An institutional platform for verified student onboarding, hostel inventory, server-authoritative priority allocation, and day-to-day residence operations.</p>
 
-**DORMEX** is an enterprise-grade, privacy-first, centralized college hostel administration and seat allocation platform. Built on an authoritative relational core and a server-authoritative turn engine, DORMEX scales from single-campus hostel workflows to multi-institution tenant hierarchies with strict security and real-time floor plan visualization.
+  <p>
+    <a href="https://github.com/raw-swag/DORMEX"><img src="https://img.shields.io/badge/Repository-raw--swag%2FDORMEX-203653?logo=github" alt="GitHub repository" /></a>
+    <img src="https://img.shields.io/badge/TypeScript-7.x-3178C6?logo=typescript&logoColor=white" alt="TypeScript 7" />
+    <img src="https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white" alt="React 19" />
+    <img src="https://img.shields.io/badge/Fastify-5-111111?logo=fastify&logoColor=white" alt="Fastify 5" />
+    <img src="https://img.shields.io/badge/PostgreSQL-Authoritative-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-ISC-2C8279.svg" alt="ISC license" /></a>
+  </p>
+</div>
 
----
+> DORMEX is built for the real work behind hostel life: verified student records, transparent allocation rules, reliable room inventory, and accountable staff workflows.
 
-## Table of Contents
-- [Key Features](#key-features)
-- [Architectural Highlights](#architectural-highlights)
-- [Portals & Access Control](#portals--access-control)
-- [System Architecture & Invariants](#system-architecture--invariants)
-- [Quick Start Guide](#quick-start-guide)
-  - [Prerequisites](#prerequisites)
-  - [Installation & Setup](#installation--setup)
-  - [Running Tests & Build Checks](#running-tests--build-checks)
-  - [Running the Application](#running-the-application)
-- [Pilot Deployment & Demonstration](#pilot-deployment--demonstration)
-- [API & Core Endpoints](#api--core-endpoints)
-- [Environment Variables](#environment-variables)
-- [Contributing & Protocol](#contributing--protocol)
+**Institutional context:** Siddaganga Institute of Technology (SIT), Tumakuru, Karnataka, India.<br />
+**Product:** Smart Hostel Allocation & Management Platform.<br />
+**Branch note:** `main` holds merged PR #23 (`97febd7`); `feat/dormex-production-engineering-baseline` adds the fail-closed Vercel production proxy (`PRODUCTION_API_BASE_URL`), system-scoped `SUPER_ADMIN` access to `/executive`, and the Neon readiness audit. See [Deployment architecture](#deployment-architecture) before operating a hosted environment.
 
----
+## Contents
 
-## Key Features
+- [Why DORMEX](#why-dormex)
+- [Product tour](#product-tour)
+- [Capabilities](#capabilities)
+- [Portals and roles](#portals-and-roles)
+- [Architecture and modules](#architecture-and-modules)
+- [Technology stack](#technology-stack)
+- [Data model and allocation](#data-model-and-allocation)
+- [Security and email](#security-and-email)
+- [Run locally](#run-locally)
+- [Configuration](#configuration)
+- [Database and migrations](#database-and-migrations)
+- [Quality checks](#quality-checks)
+- [Deployment architecture](#deployment-architecture)
+- [Roadmap and known limitations](#roadmap-and-known-limitations)
+- [Documentation](#documentation)
+- [Contributing](#contributing)
+- [License](#license)
 
-### 🏢 Multi-Tenant Institutional Hierarchy
-- **Multi-College Scoping (Migration 063 & 064)**: Run multi-campus deployments where buildings, allocation cycles, student registries, complaints, and admin actions are strictly partitioned by institutional college tenant (`college_ref_id`).
-- **Platform Executive Command Centre (`/executive`)**: Centralized command hub for platform administrators to monitor institutional analytics, view platform diagnostics and applied schema migrations, provision campus operator identities, and manage tenant activation status.
+## Why DORMEX
 
-### 🎯 Server-Authoritative Turn Engine
-- **Fair Waiting Room & Turn Scheduling**: Real-time queue telemetry and turn progression. Client clocks and client-provided priorities are untrusted—seat selections, timeouts, and turnover are strictly governed by PostgreSQL row locks (`FOR UPDATE`) and monotonic server timestamps.
-- **Relational Integrity Guarantees**: Database-level partial unique indexes prevent double booking, phantom allocations, or orphaned turn slots under high-concurrency race conditions.
+Hostel admissions and room allocation span multiple teams and depend on accurate identity, eligibility, fee, inventory, and priority information. Spreadsheet handoffs make it hard to see which record is authoritative, why a student is next in queue, or whether a bed has already been assigned.
 
-### 🗺️ Interactive Floor Plan Studio & Geometry
-- **Interactive SVG Floor Plans**: Dynamic pan/zoom 2D floor plans with live room status (available, reserved, maintenance, provisional bed counts).
-- **In-Browser Floor Plan Editor**: Visual geometry builder for hostel administrators to trace rooms, define bed markers, and bind SVG polygons directly to inventory database records.
+DORMEX centralizes those workflows behind a single server-authoritative application. PostgreSQL is the relational source of truth; the browser presents and acts strictly on server-validated state. Staff manage admissions, priorities, and floor-plan inventory, while students activate accounts, complete onboarding, coordinate roommates, and confirm seats in real time.
 
-### 🛡️ Institutional Identity & Role-Based Security
-- **Real Institutional USN Validation & Hostel Office Import (Migration 065)**: Automatic validation for regular (`1SI25<dept><num>`) and lateral-entry/polytechnic (`4SI...`) university seat numbers, case-insensitive USN/email uniqueness, `@sit.ac.in` email generation, Excel/CSV dry-run manifest previews, and idempotent Hostel Office-only student onboarding with single-use activation links delivered by the configured email provider.
-- **Role-Based Auth, Settings Password Change & Mandatory Admin MFA**: Students sign in using their canonical USN/SIT email and personal password (with self-service password change via Settings and token-based recovery), while all administrative and staff roles (`SUPER_ADMIN`, `CHIEF_WARDEN`, `WARDEN`, `DEPUTY_WARDEN`, `HOSTEL_OFFICE`, `PROCTOR`) enforce second-factor authentication (TOTP or Email OTP).
-- **Privacy-First Roommate Intent**: One-hop invite codes and mutual room interest signals allow friends to coordinate room selection without exposing individual private priority ranks.
+## Product tour
 
-### 🛠️ Daily Hostel Operations
-- **48-Hour Room Change Workflow**: Time-boxed window post-allocation for students to request lateral room swaps with automated staff review and approval lifecycles.
-- **Public & Anonymous Complaints Desk**: Priority voting, categorized tracking (plumbing, electrical, hygiene, discipline), and audit-logged resolutions.
-- **Mess Menu & Meal Feedback**: Live daily/weekly meal schedules with student rating and feedback logging.
+The repository includes a saved desktop portal capture and clearly marked design references. Design-reference images use synthetic sample data and do not represent live institutional records.
 
----
+<p align="center">
+  <img src="qa_screenshots/login_1920.png" alt="DORMEX portal selection and sign-in screen at desktop width" width="760" />
+</p>
+<p align="center"><sub>Saved portal capture from <code>qa_screenshots/login_1920.png</code> (not a live deployment health indicator).</sub></p>
 
-## Architectural Highlights
+<details>
+<summary>Explore interface design references</summary>
 
-```text
-┌────────────────────────────────────────────────────────────────────────┐
-│                        DORMEX Modular Monolith                         │
-├───────────────┬─────────────────┬───────────────────┬──────────────────┤
-│   src/auth    │   src/student   │   src/inventory   │  src/allocation  │
-│  Role Policy  │  USN Registry   │   SVG & Geometry  │  Turn Engine &   │
-│  Admin MFA    │  Priority Model │   Beds & Rooms    │  Waiting Room    │
-├───────────────┼─────────────────┼───────────────────┼──────────────────┤
-│ src/executive │ src/preferences │   src/operations  │      src/db      │
-│ Multi-Tenant  │  Wishlists &    │  Complaints Desk  │  PostgreSQL      │
-│ Console       │  Invite Codes   │  48h Room Changes │  Migrations/Seed │
-└───────────────┴─────────────────┴───────────────────┴──────────────────┘
+These are repository design/prototype captures, not current database screenshots.
+
+| Allocation operations | Hostel Office registry |
+| --- | --- |
+| ![Allocation console design reference](docs/stitch_dormex_hostel_allocation_platform/admin_allocation_control/screen.png) | ![Hostel Office registry design reference](docs/stitch_dormex_hostel_allocation_platform/hostel_office_registry/screen.png) |
+
+</details>
+
+The platform also provides an interactive Konva/SVG floor-plan editor and viewer. The checked-in BVB Floor 2 map (`docs/bvb-floor-2.svg`) is a design/inventory asset; always verify the published floor-map version inside the running application before operational use.
+
+## Capabilities
+
+| Area | Implemented workflow |
+| --- | --- |
+| Student identity | Institutional USN records (`1SI...` / `4SI...`), account activation vouchers, password recovery, self-service password change, mandatory profile onboarding, terms acknowledgement |
+| Hostel office | Student registry, CSV/XLSX import preview and idempotent approval, fee verification, priority assignment/updates with mandatory reason and audit history |
+| Hostel inventory | Multi-college buildings, floors, rooms, seats, interactive floor-plan geometry editing and publishing |
+| Allocation engine | Per-cycle pools, waiting room, configurable pre-start thresholds, priority windows, live turn progression, dry-run simulation, transactional seat confirmation, publication and locking |
+| Roommates | Mutual preference and invitation workflow, cohort/year matching, atomic multi-occupancy group allocation |
+| Residence operations | Public/private complaints with voting, 48-hour room-change requests, mess menus, real-time notifications, immutable audit trail |
+| Platform operations | Multi-college tenant management, time-bound permission delegations, staff session revocation, database studio/diagnostics, emergency cycle pause |
+
+Implementation presence in source does not guarantee that every workflow is enabled or configured in a given hosted environment.
+
+## Portals and roles
+
+DORMEX exposes two web entry points backed by server-side RBAC in `src/auth/policy.ts` (`STUDENT`, `PROCTOR`, `WARDEN`, `DEPUTY_WARDEN`, `CHIEF_WARDEN`, `HOSTEL_OFFICE`, and `SUPER_ADMIN`) plus the guarded `PLATFORM_EXECUTIVE` authentication path in `src/app.ts`.
+
+| Portal / Route | Audience | Core responsibilities |
+| --- | --- | --- |
+| `/` (Student view) | `STUDENT` | Activate account, complete mandatory profile & terms, inspect eligible cycles/rooms, join waiting room, coordinate a roommate, confirm offered seat, submit complaints or room changes |
+| `/` (Hostel Office & Staff) | `HOSTEL_OFFICE`, `WARDEN`, `DEPUTY_WARDEN`, `CHIEF_WARDEN`, `PROCTOR` | Admit/import students, verify fees, manage building-scoped inventory & floor plans, run allocation cycles, handle complaints and room-change reviews within policy scope |
+| `/executive` (Executive Console) | `PLATFORM_EXECUTIVE` or system-scoped `SUPER_ADMIN` (`executive.access`) | Manage multi-college tenants and operator provisioning, issue time-bound delegations, revoke staff sessions, inspect read-only diagnostics/logs, trigger emergency cycle pauses |
+
+> [!IMPORTANT]
+> Route-level guards, PostgreSQL role assignments, MFA step-up checks, and scope boundaries are strictly authoritative. The UI is never an authorization boundary.
+
+## Architecture and modules
+
+```mermaid
+flowchart LR
+  Browser[Student and staff browser]
+  Vercel[Vercel SPA and /api/proxy.ts]
+  Render[Render Fastify API]
+  Neon[(Neon PostgreSQL)]
+  Mail[SMTP Gateway or Resend API]
+
+  Browser -->|static SPA and relative /api requests| Vercel
+  Vercel -->|Preview: STAGING_API_BASE_URL / VITE_API_BASE_URL| Render
+  Vercel -->|Production: PRODUCTION_API_BASE_URL allowlist| Render
+  Render -->|SQL queries and FOR UPDATE transactions| Neon
+  Render -->|activation, recovery, and alerts| Mail
 ```
 
-- **Domain Boundaries**: Clean separation between core modules prevents circular dependencies and guarantees predictable state transitions.
-- **Dual-Engine PostgreSQL Harness**: Works seamlessly with live production PostgreSQL databases via `DATABASE_URL` as well as embedded in-memory PostgreSQL (`pg-mem`) for instantaneous, zero-dependency testing.
-- **Immutable Audit Logging**: Administrative overrides, tenant status modifications, and sensitive hostel operations write append-only records with mandatory reasons to `audit_logs`.
+The repository is structured as a TypeScript modular monolith:
 
----
+- `api/proxy.ts` & `vercel.json`: Same-origin Vercel proxy forwarding `/api/*`, `/health`, and `/readyz` while stripping upstream cookie `Domain` attributes for first-party cookies. Preview (`VERCEL_ENV=preview` or `VITE_APP_ENV=staging`) refuses `KNOWN_PRODUCTION_HOSTS`; Production (`VERCEL_ENV=production` or `VITE_APP_ENV=production`) requires `PRODUCTION_API_BASE_URL` (HTTPS and allowlisted `dormex-api-staging.onrender.com`) and fails closed otherwise.
+- `src/app.ts` & `src/server.ts`: Fastify HTTP server, authentication/MFA extraction, origin/CORS validation, and route registration.
+- `src/auth/`: RBAC policy (`policy.ts`), dynamic delegation checks (`canAsync`), Argon2/scrypt password & session management, TOTP/Email OTP, and `emailService.ts`.
+- `src/student/`: Institutional `usn` registry, XLSX/CSV manifest parser & import service, onboarding guards, and yearwise priority history.
+- `src/inventory/`: Multi-college buildings, floors, rooms, seats, and SVG floor-plan studio persistence.
+- `src/allocation/`: Waiting-room queue, turn advancement, telemetry SSE/polling, dry-run simulation, and transactional seat confirmation.
+- `src/preferences/`: Room wishlists and one-hop roommate invitations with atomic group confirmation.
+- `src/operations/`: Complaints desk, 48-hour room-change workflow, and mess menus.
+- `src/executive/`: Multi-college management, delegations, diagnostics, and controlled database studio.
+- `src/notifications/`: User notifications and outbox-backed delivery records.
+- `src/db/`: Connection pool, database identity safeguards, schema bootstrap, versioned SQL migrations (`054`–`065`), and non-production seeding.
+- `src/config/`: Centralized fail-closed environment and database identity validation.
+- `src/client/`: React 19 SPA with Tailwind CSS, Konva floor-plan canvas, and lazy-loaded portal views.
 
-## Portals & Access Control
+## Technology stack
 
-DORMEX provides tailored interfaces optimized for each stakeholder:
+| Layer | Technologies in `package.json` |
+| --- | --- |
+| Client | React 19, Vite 8, TypeScript 7, Tailwind CSS 3.4, Konva / `react-konva`, Lucide React |
+| API | Node.js, Fastify 5, Zod 4 |
+| Persistence | PostgreSQL (`pg`); `pg-mem` for isolated automated tests and local fallback |
+| Authentication | `@fastify/jwt`, `@fastify/cookie`, `argon2`, `qrcode` (TOTP), Email OTP & recovery tokens |
+| Email | `nodemailer` SMTP gateway and Resend HTTP API adapter |
+| Testing | Vitest 5, `@testing-library/react`, `happy-dom`, `supertest`, `tsx` |
+| Hosting target | Vercel static SPA + serverless proxy, Render Fastify API, Neon PostgreSQL |
 
-| Portal | Target Audience | Primary Capabilities |
-| :--- | :--- | :--- |
-| **Student Portal** (`/`) | Registered Students | Profile completion, fee verification status, turn queue participation, interactive bed picking, roommate groups, complaints desk, 48h room change requests. |
-| **Admin / Warden Portal** (`/`) | Wardens, Chief Wardens, Hostel Staff | Allocation cycle lifecycle management (start, pause, resume, close), dry-run cohort simulation, room change approvals, in-person allocations, complaint dispatch. |
-| **Hostel Office Portal** (`/`) | Registry & Admissions Officers | Student application & XLSX import review, manual registration, fee verification, exclusive priority number assignment/updates (with mandatory audit reason), activation email tracking, allocation readiness monitoring, and 2D floor plan editor. |
-| **Executive Console** (`/executive`) | Platform Executives & Super Admins | Multi-college provisioning, tenant activation/deactivation, operator credential generation, system diagnostics, schema migration audits, and global metrics. |
+Versions reflect `package.json` dependency specifications rather than guarantees about any live hosting container image.
 
----
+## Data model and allocation
 
-## System Architecture & Invariants
+The relational schema is defined in `src/db/schema.ts` with versioned SQL migrations under `src/db/migrations/` (`054`–`065`). Core tables include `users`, `user_roles`, `students` (keyed by `usn`), `student_profiles`, `student_year_priority`, `colleges`, `buildings`, `floors`, `rooms`, `seats`, `floor_maps`, `allocation_cycles`, `allocation_pools`, `waiting_room_entries`, `booking_sessions`, `allocations`, `terms_versions`, `roommate_groups`, `roommate_group_members`, `complaints`, `room_change_requests`, `audit_logs`, `outbox_events`, `notifications`, and `email_delivery_logs`.
 
-All core business invariants are strictly enforced at the relational database tier:
+- **Authoritative priority lifecycle**: Imported or newly admitted students remain `Priority Pending` until `HOSTEL_OFFICE` assigns an explicit positive integer priority; subsequent priority changes require a written reason and append immutable audit history.
+- **Pre-start thresholds & queue gates**: Waiting-room thresholds can be configured only while a cycle is `DRAFT`, bounded by the queue-entry-eligible roster, and are revalidated when moving to `READY`.
+- **Transactional locking**: Seat confirmation and roommate group acceptance acquire `FOR UPDATE` row locks inside PostgreSQL transactions backed by partial unique indexes so concurrent clients cannot double-book beds.
 
-- **`uq_seat_current`**: At most one `CURRENT` allocation per physical seat per allocation cycle.
-- **`uq_student_current`**: At most one `CURRENT` allocation per student per allocation cycle.
-- **`uq_pool_one_turn`**: Exactly one student holds an active booking turn per allocation pool at any given time.
-- **Tenant Isolation**: Queries across cycles, rooms, students, and complaints are scoped by institutional `college_ref_id`. Suspended colleges immediately block authenticated operations with `INSTITUTION_SUSPENDED` (`403`).
+**Never infer live student, priority, inventory, or allocation state from seeded examples or design images.**
 
----
+## Security and email
 
-## Quick Start Guide
+- Cookie-authenticated mutating requests validate `Origin`/`Referer` against `CORS_ALLOWED_ORIGINS`; `api/proxy.ts` strips upstream `Domain` attributes so session cookies stay host-only on the Vercel frontend origin.
+- `session_version` increments invalidate prior sessions across password resets, self-service password changes, and executive session revocations.
+- Administrative and staff roles enforce second-factor authentication (TOTP or Email OTP) and server-side RBAC + building/tenant scope checks.
+- Email provider selection (`resolveEmailProviderConfiguration`) inspects `EMAIL_PROVIDER`, `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS`, and `RESEND_API_KEY`. Under `NODE_ENV=test` or `VITEST=true`, `TEST_IN_MEMORY` is selected automatically.
+- `SMTP_PORT` defaults to `587`; `SMTP_SECURE` is enabled only when set to `'true'`; sender resolution uses `SMTP_FROM_EMAIL`, then `SMTP_FROM`, then `SMTP_USER`.
+- **Staging email caveat**: The Resend adapter enforces a staging recipient allowlist, whereas the SMTP adapter does not currently enforce that allowlist. Verify relay restrictions before sending mail from a staging environment.
 
-### Prerequisites
-- **Node.js**: >= v20.x
-- **npm**: >= v10.x
-- **PostgreSQL** *(optional for local testing; automatic in-memory fallback enabled)*
+Never place backend secrets in client environment variables, commit `.env*` files, or expose tokens or student PII in logs or documentation.
 
-### Installation & Setup
-```bash
-# 1. Clone the repository
-git clone https://github.com/raw-swag/DORMEX.git
-cd dormex
+## Run locally
 
-# 2. Install dependencies
-npm install
+Prerequisites: **Node.js 20+** and **npm 10+** (Docker is optional for local PostgreSQL; tests and local dev can also run against `pg-mem` when `DATABASE_URL` is unset).
 
-# 3. Configure environment variables (copy example if available)
-cp .env.example .env
+```powershell
+npm ci
+Copy-Item .env.example .env
+docker compose up -d postgres
+npm run start:dev
 ```
 
-### Running Tests & Build Checks
-```bash
-# Run unit and integration tests (Vitest)
-npm test
+The API listens on `http://127.0.0.1:3000` by default. Start the Vite client in a second terminal (`npm run dev:client`), or run the combined local launcher (`npm run dev`). Keep `.env` local and point local runs only at local databases.
 
-# Run TypeScript typecheck (0 errors policy)
+Available npm scripts from `package.json`:
+
+```powershell
+npm run typecheck         # TypeScript check (tsc --noEmit)
+npm run build:server      # Compile TypeScript server output to dist/
+npm run build:client      # Build production React bundle via Vite
+npm test                  # Run full Vitest suite
+npm run test:serial       # Run Vitest sequentially (--no-file-parallelism)
+npm run migrate           # Apply pending SQL migrations to configured DATABASE_URL
+npm run admin:bootstrap   # Bootstrap initial super-admin via scripts/bootstrap-super-admin.ts
+```
+
+## Configuration
+
+Start from [.env.example](.env.example), which contains non-secret placeholders. Production and staging secrets belong strictly in backend service environment settings—never in public Vite client variables.
+
+| Purpose | Variable names (names only) |
+| --- | --- |
+| API runtime | `DORMEX_APP_ENV`, `NODE_ENV`, `HOST`, `PORT`, `ALLOW_MEMORY_DB` (blocked in production) |
+| Database identity & pool | `DATABASE_URL`, `EXPECTED_DATABASE_NAME`, `EXPECTED_DATABASE_HOST`, `EXPECTED_NEON_COMPUTE_ENDPOINT`, `EXPECTED_DATABASE_IDENTITY_MARKER`, `PG_SSL`, `PG_SSL_REJECT_UNAUTHORIZED`, `PG_MAX_CONNECTIONS`, `PG_IDLE_TIMEOUT_MS`, `PG_CONNECTION_TIMEOUT_MS` |
+| Auth, CORS & bootstrap | `JWT_SECRET`, `COOKIE_SECRET`, `CORS_ALLOWED_ORIGINS`, `FRONTEND_ORIGIN`, `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD`, `INITIAL_ADMIN_HASH` |
+| Email | `EMAIL_PROVIDER`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`, `SMTP_FROM_EMAIL`, `SMTP_FROM`, `RESEND_API_KEY`, `EMAIL_FROM` |
+| Vercel proxy | `VERCEL_ENV`, `VITE_APP_ENV`, `PRODUCTION_API_BASE_URL`, `STAGING_API_BASE_URL`, `VITE_API_BASE_URL` |
+| Schema & dev seed | `AUTO_MIGRATE`, `AUTO_SEED`, `SEED_DEMO_DATA` (blocked in production) |
+
+Always use `SMTP_PASS` (not `SMTP_PASSWORD`) for SMTP authentication.
+
+## Database and migrations
+
+Local PostgreSQL can be started with `docker-compose.yml`. Versioned SQL migrations live under `src/db/migrations/` (`054`–`065` with paired down scripts), and `src/db/schema.ts` assembles the base DDL and compatibility constraints.
+
+`npm run migrate` mutates the database targeted by `DATABASE_URL`—never run it just to inspect migration state. Before any non-local migration, verify the target Neon project, branch, database, and runtime role; inspect `schema_migrations`; confirm a tested snapshot or `pg_dump` backup; and obtain explicit approval.
+
+## Quality checks
+
+Before any commit, run the full verification sequence on the exact candidate tree:
+
+```powershell
 npm run typecheck
-
-# Build server and client distributions
 npm run build:server
 npm run build:client
+npm test
 ```
 
-### Running the Application
-```bash
-# Development mode (concurrent Fastify server + Vite HMR)
-npm run dev
+Report exact counts and note any environment-gated suites (such as real PostgreSQL 18 multi-connection tests that skip when `ISOLATED_PG_TEST_URL` / `STAGING_PG_TEST_URL` are unset).
 
-# Or start the production server directly
-npm start
-```
-By default, the server runs at `http://localhost:3000`.
+## Deployment architecture
 
----
+- **Vercel proxy (`api/proxy.ts`)**: Preview/staging resolves `STAGING_API_BASE_URL` or `VITE_API_BASE_URL` and rejects `KNOWN_PRODUCTION_HOSTS` (including `dormex-api-staging.onrender.com`). Production resolves server-side `PRODUCTION_API_BASE_URL`, enforces `https:` and allowlisted host `dormex-api-staging.onrender.com`, and fails closed if missing or disallowed.
+- **Merged `main` vs feature branch**: Vercel Production dashboards earlier showed merged `main` (`97febd7`) serving `dormex-sit.vercel.app` and `dormex-three.vercel.app`, while legacy `dormex-api` on Render had auto-deploy disabled. Aligning Production routing requires setting `PRODUCTION_API_BASE_URL` on Vercel Production and promoting the verified branch cleanly.
+- **Neon `dormex-staging-rehearsal` readiness audit**: Read-only verification against database `dormex_staging` confirmed `15/15` registered migration manifests (`054`–`065`) applied, `0` schema mismatches across 56 checks, `0` synthetic `DEMO-%` users, and least-privilege runtime role `dormex_staging_runtime_v2` active.
+- **Open cutover blockers (NO-GO until resolved)**:
+  1. Rotate the exposed `dormex_staging_runtime_v2` credential in Neon and update Render `dormex-api-staging` (`DATABASE_URL`).
+  2. Create a pre-cutover Neon snapshot on `dormex-staging-rehearsal` (`production` branch) and complete an isolated `pg_dump -Fc` + `pg_restore` rehearsal.
+  3. Verify Render `dormex-api-staging` environment variables, Vercel `PRODUCTION_API_BASE_URL`, CORS/cookie flow, and staging SMTP relay restrictions.
 
-## Pilot Deployment & Demonstration
+See [DORMEX_PROJECT_CONTEXT.md](DORMEX_PROJECT_CONTEXT.md) for the detailed cutover checklist, rollback boundaries, and verification commands.
 
-The system includes a pre-configured pilot demonstration representing:
-- **Campus**: BVB Block
-- **Floor**: Floor 2 (`bvb-floor-2.svg`, room markers 201 through 272)
-- **Active Cohort**: 30 students verified with institutional USNs
-- **Inventory**: Calibrated seat counts per room with provisional capacity badges
+## Roadmap and known limitations
 
-### Virtual Student Dataset Generator
-Generate synthetic student cohorts with valid university seat number schemes for simulation:
-```bash
-# Display virtual student dataset with USN format validation
-npm run generate:virtual-data
+- Complete the Neon snapshot, backup/restore rehearsal, and `dormex_staging_runtime_v2` credential rotation before production cutover.
+- Align Vercel Production `PRODUCTION_API_BASE_URL` and Render `dormex-api-staging` deployment state under an approved release plan.
+- Close the SMTP staging recipient allowlist gap to match the Resend adapter.
+- Run controlled end-to-end verification across admission, activation, priority assignment, allocation, and residence operations, then refresh live UI screenshots.
 
-# Generate and seed 50 virtual students directly into the database
-npx tsx scripts/generateVirtualData.ts --count 50 --seed
-```
+## Documentation
 
----
+| Document | Purpose |
+| --- | --- |
+| [AGENTS.md](AGENTS.md) | Mandatory development, security, documentation, and commit protocol |
+| [DORMEX_PROJECT_CONTEXT.md](DORMEX_PROJECT_CONTEXT.md) | Release handover, Neon audit findings, cutover gates, and recovery plan |
+| [docs/implementation-status.md](docs/implementation-status.md) | Phase-by-phase implementation status and architectural decisions |
+| [docs/features.md](docs/features.md) | Detailed functional specifications across all modules |
+| [docs/system_design.md](docs/system_design.md) | System architecture, state machines, and relational design |
+| [docs/architecture.md](docs/architecture.md) | High-level modular monolith architecture |
+| [docs/workflow.md](docs/workflow.md) | End-to-end operational and allocation workflows |
+| [docs/rules.md](docs/rules.md) | Business and security invariants |
+| [CHANGELOG.md](CHANGELOG.md) | Chronological record of notable changes |
 
-## API & Core Endpoints
+## Contributing
 
-### Public & Health
-- `GET /health` — Process liveness; does not require PostgreSQL.
-- `GET /readyz` — Database readiness probe.
-- `GET /api/terms/latest` — Retrieve terms of responsibility agreement.
+Read [AGENTS.md](AGENTS.md) before modifying code. Keep changes modular, preserve institutional data and foreign-key integrity, synchronize documentation (`CHANGELOG.md`, `docs/implementation-status.md`, `README.md`), and pass `typecheck`, builds, and `npm test` before committing.
 
-### Authentication & Tenant Scoping
-- `POST /api/auth/login` — Student or staff login (issues session cookies/tokens).
-- `POST /api/auth/verify-2fa` — Administrative second-factor verification (TOTP / Email OTP).
-- `POST /api/auth/logout` — Revoke active session tokens.
-
-### Multi-Tenant Platform Executive (`/api/executive`)
-- `GET /api/executive/overview` — High-level platform health, tenant counts, and audit metrics.
-- `GET /api/executive/colleges` — List all registered college tenants.
-- `POST /api/executive/colleges` — Onboard a new institutional tenant and auto-provision chief warden operator account.
-- `PUT /api/executive/colleges/:id` — Update tenant metadata or toggle active status.
-- `GET /api/executive/diagnostics` — View runtime environment health and applied database migration log.
-
-### Floor Plans & Geometry
-- `GET /api/floors/:id/svg` — Fetch raw or enriched floor plan SVG markup.
-- `GET /api/floors/:id/geometry` — Retrieve room and bed polygon coordinates.
-- `PUT /api/floors/:id/geometry` — Save updated SVG coordinate mappings from the Floor Plan Editor.
-
-### Allocation & Waiting Room
-- `POST /api/allocation-cycles/:id/simulate` — Execute dry-run allocation simulation.
-- `POST /api/allocation-cycles/:id/join` — Enter the student waiting room queue.
-- `POST /api/allocation-pools/:id/advance` — Advance turn queue to next eligible student.
-- `POST /api/booking-sessions/:id/confirm-seat` — Atomic seat selection and booking confirmation.
-
----
-
-## Environment Variables
-
-| Variable | Description | Default / Example |
-| :--- | :--- | :--- |
-| `PORT` | Server listening port | `3000` |
-| `NODE_ENV` | Application runtime environment | `development` / `production` |
-| `DATABASE_URL` | PostgreSQL connection string | `postgres://user:pass@localhost:5432/dormex` |
-| `JWT_SECRET` | Secret key for signing authorization tokens | `[secure-random-secret]` |
-| `COOKIE_SECRET` | Secret key for Fastify cookie parsing | `[secure-random-secret]` |
-| `RESEND_API_KEY` | Resend API key for transactional email & OTPs | `re_...` |
-| `EMAIL_PROVIDER` | Explicit hosted provider selection (`smtp` or `resend`) | `smtp` |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | SMTP connection and authentication; runtime reads `SMTP_PASS` | Provider-specific |
-| `SMTP_SECURE` | SMTP implicit TLS toggle (`false` for common STARTTLS port 587) | `false` |
-| `SMTP_FROM_EMAIL` | Preferred SMTP sender; `SMTP_FROM` is a compatibility alias | Verified sender |
-| `VITE_APP_ENV` | Client environment flag during build | `production` / `staging` |
-
----
-
-## Contributing & Protocol
-
-We follow strict engineering and commit standards:
-1. **Branching & Commits**: Development occurs directly on local `main`. We use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`).
-2. **Quality Gates**: All commits require 100% test pass rate (`npm test`), zero TypeScript errors (`npm run typecheck`), and clean builds (`npm run build:server` & `npm run build:client`).
-3. **Institutional Authoritativeness**: Never introduce hardcoded mock identities or bypass backend permission checks.
-
-Refer to [AGENTS.md](./AGENTS.md) and [docs/implementation-status.md](./docs/implementation-status.md) for detailed architecture invariants and roadmap updates.
-
----
+> [!CAUTION]
+> Never stage broad path globs (`git add .` or `git add -A`): the workspace may contain gitignored `.env*` files or untracked institutional student import spreadsheets. Always stage explicit file paths.
 
 ## License
 
-This project is licensed under the [ISC License](./package.json).
+Distributed under the [ISC License](LICENSE).
+
+<div align="center">
+  <strong>Designed for clearer hostel operations and accountable allocation.</strong><br />
+  <sub>DORMEX · SIT Tumakuru</sub>
+</div>
