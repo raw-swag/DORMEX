@@ -62,11 +62,17 @@ describe('Executive Command Centre & Governance Integrity Suite', () => {
       expect([401, 403]).toContain(res.status);
     });
 
-    it('forbids institutional ADM001 and allows Platform Executive to retrieve overview metrics', async () => {
+    it('forbids non-executive staff (WARDEN) and allows system SUPER_ADMIN and Platform Executive to retrieve overview metrics', async () => {
       const deniedRes = await request(app)
         .get('/api/executive/overview')
-        .set('x-user-id', 'usr_admin');
+        .set('x-user-id', 'usr_warden_1');
       expect([401, 403]).toContain(deniedRes.status);
+
+      const superAdminRes = await request(app)
+        .get('/api/executive/overview')
+        .set('x-user-id', 'usr_admin');
+      expect(superAdminRes.status).toBe(200);
+      expect(superAdminRes.body.success).toBe(true);
 
       const res = await request(app)
         .get('/api/executive/overview')

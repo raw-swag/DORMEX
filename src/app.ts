@@ -3539,18 +3539,31 @@ export async function buildApp(
   app.get('/api/executive/auth/me', async (req: any, reply) => {
     try {
       const decoded = await verifyPlatformExecutiveToken(req);
-      if (!decoded || decoded.is_platform_executive !== true || decoded.role !== 'PLATFORM_EXECUTIVE') {
-        return reply.code(401).send({ error: 'UNAUTHORIZED: Not authenticated as Platform Executive' });
+      if (decoded?.is_platform_executive === true && decoded.role === 'PLATFORM_EXECUTIVE') {
+        return reply.send({
+          success: true,
+          executive: {
+            username: decoded.username || 'executive',
+            role: 'PLATFORM_EXECUTIVE',
+          },
+        });
       }
+
+      const actor = await extractActor(req);
+      if (actor.role !== 'SUPER_ADMIN' || actor.scope_type !== 'SYSTEM' || !can(actor, 'executive.access')) {
+        return reply.code(403).send({ error: 'FORBIDDEN: Executive Console requires a system-scoped SUPER_ADMIN or Platform Executive session' });
+      }
+
       return reply.send({
         success: true,
         executive: {
-          username: decoded.username || 'executive',
-          role: 'PLATFORM_EXECUTIVE',
+          username: actor.full_name || actor.college_id,
+          role: actor.role,
         },
       });
-    } catch {
-      return reply.code(401).send({ error: 'UNAUTHORIZED: Invalid or expired Executive session' });
+    } catch (err: any) {
+      const status = err?.message?.startsWith('FORBIDDEN') ? 403 : 401;
+      return reply.code(status).send({ error: err?.message || 'UNAUTHORIZED: Invalid or expired Executive session' });
     }
   });
 
@@ -3565,36 +3578,47 @@ export async function buildApp(
     return reply.send({ success: true });
   });
 
-  // Helper guard: Strictly enforce single Platform Executive session (rejects all institutional users)
+  // Helper guard: allow the dedicated Platform Executive session or the existing
+  // system-scoped SUPER_ADMIN institutional session with its policy permission.
+  // extractActor enforces live role, active account, session version and MFA step-up.
   const requireChiefWarden = async (
     req: any,
     reply: any
-  ): Promise<{ id: string; role: 'PLATFORM_EXECUTIVE'; scopeType: string; scopeId: null } | null> => {
+  ): Promise<{ id: string; role: 'PLATFORM_EXECUTIVE' | 'SUPER_ADMIN'; scopeType: string; scopeId: null } | null> => {
     try {
       const decoded = await verifyPlatformExecutiveToken(req);
-      if (!decoded) {
-        reply.code(401).send({ error: 'UNAUTHORIZED: Platform Executive authentication required' });
-        return null;
+      if (decoded?.is_platform_executive === true && decoded.role === 'PLATFORM_EXECUTIVE') {
+        return {
+          id: 'PLATFORM_EXECUTIVE',
+          role: 'PLATFORM_EXECUTIVE',
+          scopeType: 'SYSTEM',
+          scopeId: null,
+        };
       }
-      if (decoded.is_platform_executive !== true || decoded.role !== 'PLATFORM_EXECUTIVE') {
+
+      const actor = await extractActor(req);
+      if (actor.role !== 'SUPER_ADMIN' || actor.scope_type !== 'SYSTEM' || !can(actor, 'executive.access')) {
         reply.code(403).send({
-          error: 'FORBIDDEN: Executive Console is strictly restricted to the single Platform Executive account; institutional operators must use the standard portal.',
+          error: 'FORBIDDEN: Executive Console requires a system-scoped SUPER_ADMIN or Platform Executive session.',
         });
         return null;
       }
+
       return {
-        id: 'PLATFORM_EXECUTIVE',
-        role: 'PLATFORM_EXECUTIVE',
+        id: actor.id,
+        role: actor.role,
         scopeType: 'SYSTEM',
         scopeId: null,
       };
     } catch (err: any) {
-      reply.code(401).send({ error: err.message || 'UNAUTHORIZED: Invalid Platform Executive token' });
+      const status = err?.message?.startsWith('FORBIDDEN') ? 403 : 401;
+      reply.code(status).send({ error: err?.message || 'UNAUTHORIZED: Invalid Executive session' });
       return null;
     }
   };
 
-  const resolveExecutiveDbActorId = async (): Promise<string> => {
+  const resolveExecutiveDbActorId = async (actor: { id: string; role: 'PLATFORM_EXECUTIVE' | 'SUPER_ADMIN' }): Promise<string> => {
+    if (actor.role === 'SUPER_ADMIN') return actor.id;
     const govRes = await database.query(
       `SELECT chief_warden_user_id FROM institutional_governance WHERE singleton_id = 1`
     );
@@ -3858,7 +3882,7 @@ export async function buildApp(
       if (!granteeUserId || !permissionAction || !expiresAt) {
         return reply.code(400).send({ error: 'MANDATORY_FIELDS: granteeUserId, permissionAction, expiresAt are required' });
       }
-      const dbActorId = await resolveExecutiveDbActorId();
+      const dbActorId = await resolveExecutiveDbActorId(actor);
       const delegation = await delegationService.grantDelegation({
         delegatorUserId: dbActorId,
         granteeUserId,
@@ -3881,7 +3905,7 @@ export async function buildApp(
       if (!actor) return;
       const delegationId = req.params.id;
       const { revocationReason } = (req.body || {}) as any;
-      const dbActorId = await resolveExecutiveDbActorId();
+      const dbActorId = await resolveExecutiveDbActorId(actor);
       const delegation = await delegationService.revokeDelegation({
         delegationId,
         revokedBy: dbActorId,
@@ -3954,7 +3978,7 @@ export async function buildApp(
       const actor = await requireChiefWarden(req, reply);
       if (!actor) return;
       const { label } = (req.body || {}) as any;
-      const dbActorId = await resolveExecutiveDbActorId();
+      const dbActorId = await resolveExecutiveDbActorId(actor);
       const backup = await databaseStudioService.createBackupSnapshot(label || 'Manual Platform Executive Backup', dbActorId);
       return reply.send({ success: true, backup });
     } catch (err: any) {
@@ -3997,7 +4021,7 @@ export async function buildApp(
       if (!reason) {
         return reply.code(400).send({ error: 'MANDATORY_FIELDS: reason is required for emergency operations' });
       }
-      const dbActorId = await resolveExecutiveDbActorId();
+      const dbActorId = await resolveExecutiveDbActorId(actor);
       const affectedCount = await executiveService.pauseAllActiveCycles(dbActorId, reason);
       return reply.send({ success: true, affectedCount, message: `Halted ${affectedCount} active cycles` });
     } catch (err: any) {

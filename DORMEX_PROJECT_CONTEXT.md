@@ -320,3 +320,134 @@ Before any new task, inspect `git status --short`, the complete diff, branch, an
 ## 17. Handover limits
 
 No database query or write, migration, seed, student import, account bootstrap/change, email, environment change, routing/domain change, or deployment was performed for this cutover assessment. The saved repository screenshots and design references are not live operational evidence. The migration state, database compatibility, backup readiness, live SMTP provider, and staging auto-deploy setting remain unverified. A push to the feature branch is unsafe to perform while the no-deploy boundary is active and auto-deploy behavior is unknown.
+
+
+## 13. Update 2026-12-26: Production Proxy Implementation
+
+- Updated `api/proxy.ts` (`resolveProxyTarget`) so Vercel Production (`VERCEL_ENV=production` or `VITE_APP_ENV=production`) reads server-side `PRODUCTION_API_BASE_URL`, enforces `https:` protocol and exact host `dormex-api-staging.onrender.com`, and fails closed if missing, invalid, non-HTTPS, or disallowed (removing the hardcoded fallback to `https://dormex-api.onrender.com`).
+- Added `dormex-api-staging.onrender.com` to `KNOWN_PRODUCTION_HOSTS` in `api/proxy.ts` so Vercel Preview/staging cannot accidentally proxy to the institutional production backend.
+- Updated `tests/staging_same_origin_proxy.test.ts` to cover `PRODUCTION_API_BASE_URL` validation, fail-closed behavior, and Preview isolation.
+
+## 14. Update 2026-12-26: Institutional Neon Readiness Audit (Read-Only)
+
+### Verified Identity & Runtime Role
+- **Neon Project**: `dormex-staging-rehearsal` (`id: raspy-cloud-13957333`, region `aws-ap-southeast-1`, `pg_version: 18`, proxy host `c-5.ap-southeast-1.aws.neon.tech`). Legacy project `dormex-staging` (`bold-silence-93020361`, `c-4.ap-southeast-1.aws.neon.tech`, `neondb`) remains separate and untouched.
+- **Primary Branch**: `production` (`id: br-old-truth-bi43qbe4`, `logical_size: 44335104` bytes / ~42.3 MiB, `protected: false`).
+- **Endpoint**: `ep-wispy-queen-bic2baoz.c-5.ap-southeast-1.aws.neon.tech` (direct) / `ep-wispy-queen-bic2baoz-pooler.c-5.ap-southeast-1.aws.neon.tech` (pooled).
+- **Database**: `dormex_staging` (`id: 103956`, owner `neondb_owner`, PostgreSQL `18.7`).
+- **Active Runtime Role**: `dormex_staging_runtime_v2` (verified via `pg_stat_activity` showing pooled `pgbouncer` connection from `dormex-api-staging` after `/readyz` probe, `neon roles list` showing `authentication_method: password`, and `scripts/staging-connection-check.ts`).
+  - `dormex_staging_runtime` has `authentication_method: no_login` (cannot authenticate).
+  - `dormex_staging_app` has `rolcreatedb: true` and `rolcreaterole: true` (over-privileged compared to `dormex_staging_runtime_v2`).
+  - `dormex_staging_runtime_v2` has `rolsuper: false`, `rolcreatedb: false`, `rolcreaterole: false`, `public_create: false`, and full `SELECT`/`INSERT`/`UPDATE`/`DELETE` across all 56 `public` tables (`0` missing grants).
+
+### Verified Schema & Migration History
+- `schema_migrations` records **15/15** registered migration manifests (`20261103_001_core_schema` through `20261201_015_institutional_import_and_email`, covering SQL migrations `054`–`065`), all applied at `2026-12-02T14:50:43.490Z`.
+- **Pending migrations**: `0` (`pendingManifestIds: []`).
+- **Schema parity**: Deep verification via `verifyTableStructure()` across all 56 manifest checks (`ALL_33_SCHEMA_TABLES`, `NEWER_MIGRATION_TABLES`, `POST_065_SCHEMA_EXTENSIONS`) returned `0` mismatches; `062`–`065` onboarding and multi-tenant columns are present.
+- **Data snapshot (aggregate counts only)**: `70` users, `19` students, `48` student_profiles, `1` college, `27` buildings, `22` allocation_cycles, `3` allocations, `0` synthetic `DEMO-%` users; roles: `1` `SUPER_ADMIN`, `13` `HOSTEL_OFFICE`, `55` `STUDENT`.
+- **Local uncommitted schema note**: The local `src/app.ts` diff uses existing schema/permissions (`SUPER_ADMIN`, `executive.access`) and introduces no new tables or columns.
+
+### Backup, Restore & Tooling Findings
+- **History retention**: `history_retention_seconds: 21600` (**6 hours** only).
+- **Neon snapshots**: `neon snapshots list` returned `[]` (no snapshots exist) and `neon snapshots schedule get` returned `[]` (no automatic snapshot schedule).
+- **Local PostgreSQL client tools**: `pg_dump`, `pg_restore`, and `psql` are **not installed** on the Windows host; WSL returned `Wsl/E_ACCESSDENIED` and Docker Desktop engine is not running (`//./pipe/docker_engine` unavailable).
+- **Safety of `pg_dump` + isolated restore**: A custom-format `pg_dump -Fc` is read-only against `dormex_staging`, and restore rehearsal can be performed safely against an isolated Neon branch (`rehearsal-restore`) or temporary database (`dormex_staging_restore_test`) once PostgreSQL 18 client tools (`pg_dump` / `pg_restore` 18.x, matching server 18.7) are available.
+
+### Database Readiness Decision: NO-GO (Schema Ready; Blocked on Security & Backup Gates)
+- **Schema & Runtime Role**: **READY** (0 missing migrations, 0 schema mismatches, 0 missing runtime grants, 0 demo users).
+- **Blocker 1 — Credential Rotation**: Compromised/exposed role password (`dormex_staging_runtime_v2`, plus `neondb_owner` / `dormex_staging_app` if exposed) must be rotated with owner approval and updated in Render `dormex-api-staging` (`DATABASE_URL`).
+- **Blocker 2 — Backup & Recovery**: Zero Neon snapshots exist, automatic snapshot schedule is unset, retention is 6 hours, branch `production` (`br-old-truth-bi43qbe4`) is unprotected (`protected: false`), and no verified `pg_dump` + isolated `pg_restore` rehearsal has been executed yet.
+
+### Required Owner Actions & Exact Commands (Do Not Run Without Approval)
+1. **Create Neon pre-cutover snapshot & enable branch protection**:
+   - `neon snapshots create --project-id raspy-cloud-13957333 --branch br-old-truth-bi43qbe4 --name pre-cutover-20261226`
+   - Protect `production` branch (`br-old-truth-bi43qbe4`) and configure automatic snapshot schedule / retention in Neon Console.
+2. **Rotate exposed Neon role credentials & update Render `dormex-api-staging`**:
+   - Reset passwords in Neon Console (`dormex-staging-rehearsal` → Roles) for `dormex_staging_runtime_v2` (and `neondb_owner` / `dormex_staging_app` if exposed), then update `DATABASE_URL` in Render `dormex-api-staging` and `.env.staging.local`.
+3. **Install PostgreSQL 18 client tools (or start Docker Desktop) and run verified custom-format `pg_dump` + isolated restore rehearsal**:
+   - Direct `pg_dump` using `neondb_owner` direct endpoint (`ep-wispy-queen-bic2baoz.c-5.ap-southeast-1.aws.neon.tech`, `sslmode=require`):
+     `pg_dump --format=custom --no-owner --no-privileges --file=dormex_staging_precutover.dump "<DIRECT_MIGRATION_URL>"`
+   - Verify archive table of contents:
+     `pg_restore --list dormex_staging_precutover.dump`
+   - Create an isolated Neon rehearsal branch and restore into an isolated database (never `dormex_staging` or `neondb`):
+     `neon branches create --project-id raspy-cloud-13957333 --parent br-old-truth-bi43qbe4 --name restore-rehearsal --no-compute` (or provision temporary branch/DB, run `createdb` / `pg_restore --dbname="<ISOLATED_REHEARSAL_URL>" --clean --if-exists --no-owner --no-privileges dormex_staging_precutover.dump`, verify row counts, then delete rehearsal branch).
+
+
+## 15. Update 2026-12-26: Controlled Recovery Operation Preparation (Read-Only / Plan Only)
+
+### 1. User-Count Discrepancy Reconciliation (70 vs 69)
+- Read-only SQL against `dormex_staging` (`users` LEFT JOIN `user_roles`) confirmed:
+  - `69` users have exactly `1` row in `user_roles` (`1` `SUPER_ADMIN`, `13` `HOSTEL_OFFICE`, `55` `STUDENT`; total `user_roles` rows = `69`).
+  - `1` user has `0` rows in `user_roles`: `usr_e2e_a_13_1796398306033` (`is_active: true`, `activated_at IS NOT NULL`, `must_change_password: false`, `college_ref_id: 'col_sit_tumakuru'`, created `2026-12-04T15:31:49.798Z`, with `0` `students` rows and `0` `student_profiles` rows).
+- Conclusion: This is a leftover E2E test account with no role assignment. Leave untouched until an explicit owner cleanup decision.
+
+### 2. Pre-Cutover Neon Snapshot Procedure & Plan Verification
+- **CLI Support**: Confirmed `neon snapshots create` supports `--project-id`, `-b/--branch`, `--name`, and optional `--expires-at` (omit `--expires-at` to keep indefinitely).
+- **Plan Permit**: `neon projects get raspy-cloud-13957333` shows `subscription_type: "free_v3"` (`branches_limit: 10`, `history_retention_seconds: 21600`). Neon Free plan allows **1 manual snapshot per project** (0/1 currently used; `neon snapshots list` = `[]`), while automated snapshot schedules and `--protected` branches are paid-plan features.
+- **Exact Pre-Cutover Snapshot Command** (run only after owner approval):
+  ```powershell
+  neon snapshots create --project-id raspy-cloud-13957333 --org-id org-solitary-surf-15389451 --branch br-old-truth-bi43qbe4 --name pre-cutover-20261226
+  neon snapshots list --project-id raspy-cloud-13957333 --org-id org-solitary-surf-15389451 --output json
+  ```
+
+### 3. Credential Exposure Scope & Rotation Sequence
+- **Exposure Scope Determination**:
+  - The exposed credential came from a Render dashboard accessibility snapshot (`dormex-api-staging` → `DATABASE_URL`).
+  - `dormex-api-staging` connects via pooled `pgbouncer` as **`dormex_staging_runtime_v2`** (verified in `pg_stat_activity` and `.env.staging.local`).
+  - **No evidence** indicates `neondb_owner` (local `STAGING_MIGRATION_DATABASE_URL` only) or `dormex_staging_app` (unused legacy role) was exposed in Render. **Do not rotate `neondb_owner` or `dormex_staging_app` without exposure evidence.**
+- **Every Service & Local File Referencing `dormex_staging_runtime_v2`**:
+  - **Hosted Render Service**: `dormex-api-staging` (`DATABASE_URL` environment variable).
+  - **Local Env File (gitignored)**: `.env.staging.local` (`STAGING_RUNTIME_DATABASE_URL`). Note: `.env` targets legacy `neondb` on `c-4.ap-southeast-1.aws.neon.tech` and does not reference `dormex_staging_runtime_v2`.
+  - **Local Scripts (read `STAGING_RUNTIME_DATABASE_URL` from `.env.staging.local` and assert `current_user = 'dormex_staging_runtime_v2'`)**:
+    - `scripts/staging-connection-check.ts`
+    - `scripts/staging-verify-post-migration.ts`
+    - `scripts/staging-allocation-concurrency-e2e.ts`
+    - `scripts/staging-demo-rehearsal-16.ts`
+    - `scripts/staging-import-18-students.ts`
+    - `scripts/staging-phase14-e2e.ts`
+    - `scripts/staging-workflows-gj-e2e.ts`
+    - `scripts/staging-run-migrations.ts` (grants table/sequence privileges to `dormex_staging_runtime_v2` via `neondb_owner`)
+- **Rotation Sequence for `dormex_staging_runtime_v2`** (after pre-cutover snapshot; note `neon roles reset-password` prints the new password to stdout, so execute via Neon Console or a private unlogged owner terminal):
+  1. Confirm pre-cutover Neon snapshot exists (`neon snapshots list`).
+  2. In Neon Console (`dormex-staging-rehearsal` → Branch `production` → Roles → `dormex_staging_runtime_v2`), reset the password and copy the new pooled connection string (`ep-wispy-queen-bic2baoz-pooler.c-5.ap-southeast-1.aws.neon.tech/dormex_staging?sslmode=require`).
+  3. Immediately update Render `dormex-api-staging` `DATABASE_URL` and local `.env.staging.local` `STAGING_RUNTIME_DATABASE_URL` (see Step 4 below).
+  4. Verify connectivity and privileges with `npx tsx scripts/staging-connection-check.ts` and `npx tsx scripts/staging-verify-post-migration.ts`.
+
+### 4. Render `DATABASE_URL` Update & Verification Procedure
+1. Open Render Dashboard → `dormex-api-staging` → **Environment**.
+2. Replace `DATABASE_URL` with the rotated pooled `dormex_staging_runtime_v2` URL (`postgresql://dormex_staging_runtime_v2:<NEW_PASSWORD>@ep-wispy-queen-bic2baoz-pooler.c-5.ap-southeast-1.aws.neon.tech/dormex_staging?sslmode=require`).
+3. Confirm identity guards remain intact (`EXPECTED_DATABASE_NAME=dormex_staging`, `EXPECTED_DATABASE_HOST=ep-wispy-queen-bic2baoz.c-5.ap-southeast-1.aws.neon.tech`, `AUTO_MIGRATE=false`, `AUTO_SEED=false`) and legacy `dormex-api` is untouched.
+4. Save changes (triggers Render redeploy/restart).
+5. Verify Render deploy logs show clean startup with zero DB auth errors, probe `https://dormex-api-staging.onrender.com/health` (`200 UP`) and `/readyz` (`200 READY`, `database: CONNECTED`), and verify `pg_stat_activity` shows active `dormex_staging_runtime_v2` pooled connections.
+
+### 5. Safest Windows PostgreSQL 18 Client Installation
+- **Recommended**: Chocolatey client-only package `psql18` (`18.7.4`), verified via `choco info psql18`:
+  - Provides 64-bit `psql`, `pg_dump`, `pg_dumpall`, and `pg_restore` matching Neon's PostgreSQL `18.7` without installing any PostgreSQL server or Windows background service.
+  - Install command (requires elevated terminal + owner approval): `choco install psql18 --version=18.7.4 -y`
+- **Alternative**: Start Docker Desktop (`docker.exe` is already present) and invoke ephemeral `postgres:18-alpine` containers (`docker run --rm -v "${PWD}:/work" postgres:18-alpine pg_dump ...`).
+
+### 6. Custom-Format Backup & Isolated Restore Rehearsal Procedure
+1. Store backup outside git worktree (e.g., `C:\Users\admin\.dormex-backups\`) using `neondb_owner` direct endpoint (`STAGING_MIGRATION_DATABASE_URL`, never logged):
+   `pg_dump --format=custom --no-owner --no-privileges --file="dormex_staging_precutover.dump" "<STAGING_MIGRATION_DATABASE_URL>"`
+2. Verify archive integrity (read-only):
+   `pg_restore --list "dormex_staging_precutover.dump"`
+3. Create an isolated Neon rehearsal branch (never target `production` / `br-old-truth-bi43qbe4` or `dormex_staging` / `neondb`):
+   `neon branches create --project-id raspy-cloud-13957333 --org-id org-solitary-surf-15389451 --parent br-old-truth-bi43qbe4 --name restore-rehearsal --no-secrets --output json`
+4. Create a fresh empty database on `restore-rehearsal`:
+   `neon databases create --project-id raspy-cloud-13957333 --org-id org-solitary-surf-15389451 --branch restore-rehearsal --name dormex_staging_restore_test --owner neondb_owner`
+5. Restore into `dormex_staging_restore_test` on the `restore-rehearsal` branch compute:
+   `pg_restore --dbname="<ISOLATED_RESTORE_TEST_DIRECT_URL>" --no-owner --no-privileges --exit-on-error "dormex_staging_precutover.dump"`
+6. Run read-only count/table parity check against `dormex_staging_restore_test`, verify `70` users / `19` students / `56` tables, then delete the temporary branch:
+   `neon branches delete restore-rehearsal --project-id raspy-cloud-13957333 --org-id org-solitary-surf-15389451`
+
+### 7. Expected Rollback Procedure
+- **If `dormex_staging_runtime_v2` rotation causes Render auth failure**:
+  - Re-verify exact pooled host (`-pooler.`), database (`dormex_staging`), `sslmode=require`, and URL-encoding of special characters in Render `DATABASE_URL`; or reset `dormex_staging_runtime_v2` password again in Neon Console and immediately re-apply in Render `dormex-api-staging`. Do **not** switch Render `dormex-api-staging` to `neondb_owner`, `dormex_staging_app`, or legacy `neondb`.
+- **If a database state regression occurs during later cutover**:
+  - Freeze Render traffic/maintenance mode, restore `br-old-truth-bi43qbe4` (`production`) from the verified Neon snapshot (`neon snapshots restore <snapshot-id> --branch br-old-truth-bi43qbe4` + `finalize`) or restore from the verified `dormex_staging_precutover.dump` into a newly branched recovery target, then re-verify `staging-connection-check.ts` and `staging-schema-audit.ts`.
+  - Keep legacy `dormex-api` and `dormex-staging` (`neondb`) completely isolated; never fail over institutional traffic to the legacy demo database.
+
+### 8. Exact Owner Approvals Required Next
+1. **Approve Pre-Cutover Neon Snapshot**: Authorize creating the 1 allowed Free-plan manual snapshot (`pre-cutover-20261226`) on `dormex-staging-rehearsal` / `br-old-truth-bi43qbe4`.
+2. **Approve PostgreSQL 18 Client Installation + Backup/Restore Rehearsal**: Authorize installing `psql18` (`18.7.4`) via Chocolatey (or starting Docker Desktop) and executing the read-only `pg_dump -Fc` + isolated `restore-rehearsal` branch `pg_restore` test.
+3. **Approve `dormex_staging_runtime_v2` Credential Rotation**: Authorize resetting the `dormex_staging_runtime_v2` password in Neon Console and updating Render `dormex-api-staging` (`DATABASE_URL`) + local `.env.staging.local` (`STAGING_RUNTIME_DATABASE_URL`) — leaving `neondb_owner` and `dormex_staging_app` untouched.

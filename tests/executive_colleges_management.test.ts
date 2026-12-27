@@ -147,8 +147,16 @@ describe('Executive Platform & College Multi-Tenant Management', () => {
     expect(body.error).toContain('FORBIDDEN');
   });
 
-  it('rejects institutional operators (ADM001) from /api/executive/colleges with 403', async () => {
+  it('allows the system-scoped SUPER_ADMIN session to access the Executive Console', async () => {
     if (!adminCookie) return;
+    const sessionRes = await app.inject({
+      method: 'GET',
+      url: '/api/executive/auth/me',
+      headers: { cookie: adminCookie },
+    });
+    expect(sessionRes.statusCode).toBe(200);
+    expect(JSON.parse(sessionRes.body).executive.role).toBe('SUPER_ADMIN');
+
     const res = await app.inject({
       method: 'GET',
       url: '/api/executive/colleges',
@@ -157,9 +165,8 @@ describe('Executive Platform & College Multi-Tenant Management', () => {
       },
     });
 
-    expect(res.statusCode).toBe(403);
-    const body = JSON.parse(res.body);
-    expect(body.error).toContain('FORBIDDEN');
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).success).toBe(true);
   });
 
   it('allows Platform Executive to list and create colleges with provisioned Operator ID via API', async () => {
